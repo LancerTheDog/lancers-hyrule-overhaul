@@ -16,6 +16,9 @@ struct StormState {
     float cloud = 0, rain = 0, thunder = 0;  // eased toward the current target
     float time = 0, phaseTime = 0, nextStrike = 3;
     int phase = 0;
+    float thunderIn = -1;  // seconds until the last strike is heard, -1 = nothing pending
+    bool thunderNear = false;
+    cXyz thunderPos;
     stormgeo::Rng rng{0x7a3c91u};
     stormgeo::Gust gusts[10];
     stormgeo::Bolt bolt;
@@ -76,7 +79,10 @@ void onRainStage(ModContext*, const GfxStageContext*, void*) {
     storm.bolt.age += dt;
 
     const int64_t look = getInt(vLook);
-    if (!depth || look < 1 || look > kLookCount || indoors() || dKy_darkworld_check()) return;
+    if (!depth || look < 1 || look > kLookCount || indoors() || dKy_darkworld_check()) {
+        storm.thunderIn = -1.f;  // no late thunder after going indoors
+        return;
+    }
     const bool wet = storm.cloud > 0.01f;
     const bool gusty = look == 1 && (skyOn(look) || wet);
     if (!wet && !gusty) return;
@@ -128,8 +134,21 @@ void onRainStage(ModContext*, const GfxStageContext*, void*) {
                 b.bottom.z + storm.rng.range(-900.f, 900.f)};
             b.seed = storm.rng.s | 1u;
             b.age = 0.f;
+            // Sound trails the flash, longer for farther strikes.
+            storm.thunderIn = 0.2f + (far - 3500.f) / 7500.f * 1.8f;
+            storm.thunderNear = far < 6000.f;
+            storm.thunderPos.set(b.bottom.x, b.bottom.y, b.bottom.z);
         }
         storm.bolt.draw(view, eye, int(look), verts);
+    }
+
+    // The game's own thunder sounds, so they follow its sound volume.
+    if (storm.thunderIn >= 0.f) {
+        storm.thunderIn -= dt;
+        if (storm.thunderIn < 0.f && flag(vThunder)) {
+            if (storm.thunderNear) mDoAud_mEnvSe_startNearThunderSe();
+            else mDoAud_mEnvSe_startFarThunderSe(&storm.thunderPos);
+        }
     }
 
     GfxResolveDesc rd = GFX_RESOLVE_DESC_INIT;

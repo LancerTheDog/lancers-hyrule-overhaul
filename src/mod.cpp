@@ -24,6 +24,7 @@
 #include "mods/svc/resource.h"
 #include "mods/svc/ui.h"
 #include "d/d_kankyo_wether.h"
+#include "m_Do/m_Do_audio.h"
 #include "storm_geo.hpp"
 #include "storm_shaders.hpp"
 
@@ -632,6 +633,7 @@ struct SkyPayload { uint32_t offset, size; };
 
 ConfigVarHandle vChars;    // separate character and room shading (off: no mid-scene depth copy)
 ConfigVarHandle vWeather;  // 0 off, 1 rain, 2 storm, 3 dynamic
+ConfigVarHandle vThunder;  // thunder after lightning strikes
 struct CelUniforms { float viewFromProj[16]; float sun[4], up[4]; float mode, strength, rim, flatten, fix, shadow, hasMask, actor;
     float key[4], link[4], room[4], lightPos[8][4], lightCol[8][4]; };
 struct CelPayload { WGPUTextureView color, depth, normal, terrain; uint32_t offset, size; };
@@ -1229,6 +1231,21 @@ void addDropdown(UiElementHandle pane, const char* label, ConfigVarHandle var,
 // Volumetric fog. Its preset follows the current look.
 namespace fog {
 ConfigVarHandle enabled, amount;
+// Player adjustments on top of the look's preset. The first six are percentages of the preset.
+ConfigVarHandle height, drift, shafts, glow, sky, tint, level, parting, mist, size;
+struct Setting { const char* key; const char* label; ConfigVarHandle* var; int64_t def, min, max, step; const char* suffix; };
+const Setting kSettings[] = {
+    {"fogHeight", "Fog height", &height, 100, 25, 300, 25, "%"},
+    {"fogLevel", "Raise or lower fog", &level, 0, -1000, 1000, 100, ""},
+    {"fogDrift", "Drifting motion", &drift, 100, 0, 200, 10, "%"},
+    {"fogShafts", "Light shafts", &shafts, 100, 0, 200, 10, "%"},
+    {"fogGlow", "Sun and moon glow", &glow, 100, 0, 200, 10, "%"},
+    {"fogSky", "Fog over the sky", &sky, 100, 0, 200, 10, "%"},
+    {"fogTint", "Color tint", &tint, 100, 0, 200, 10, "%"},
+    {"fogParting", "Parting around characters", &parting, 90, 0, 100, 10, "%"},
+    {"fogMist", "Mist around characters", &mist, 60, 0, 100, 10, "%"},
+    {"fogSize", "Character effect size", &size, 100, 50, 200, 10, "%"},
+};
 enum { kDensity, kHeight, kFloor, kDrift, kShafts, kGlow, kSky, kTint, kPart, kMist, kSize };
 struct Preset {
     int64_t values[8];  // density, height, floor, drift, shafts, glow, sky, tint
@@ -1369,11 +1386,20 @@ int preset_index() {
     return byLook[std::clamp<int64_t>(getInt(vLook), 0, 5)];
 }
 float value(int index) {
-    if (index == kPart) return 90.f;
-    if (index == kMist) return 60.f;
-    if (index == kSize) return 100.f;
+    if (index == kPart) return float(getInt(parting));
+    if (index == kMist) return float(getInt(mist));
+    if (index == kSize) return float(getInt(size));
     float v = float(kPresets[preset_index()].values[index]);
-    if (index == kDensity) v *= getInt(amount) / 100.f * (indoors() ? 0.4f : 1.f);
+    switch (index) {
+    case kDensity: v *= getInt(amount) / 100.f * (indoors() ? 0.4f : 1.f); break;
+    case kHeight: v *= getInt(height) / 100.f; break;
+    case kFloor: v += float(getInt(level)); break;
+    case kDrift: v *= getInt(drift) / 100.f; break;
+    case kShafts: v *= getInt(shafts) / 100.f; break;
+    case kGlow: v *= getInt(glow) / 100.f; break;
+    case kSky: v = std::min(100.f, v * getInt(sky) / 100.f); break;
+    case kTint: v = std::min(100.f, v * getInt(tint) / 100.f); break;
+    }
     return v;
 }
 
@@ -1606,6 +1632,8 @@ bool init() {
         addVar("fogAmount", 100, &amount) != MOD_OK ||
         svc_resource->load(mod_ctx, "fog.wgsl", &g_shader) != MOD_OK || !g_shader.data)
         return false;
+    for (const Setting& setting : kSettings)
+        if (addVar(setting.key, setting.def, setting.var) != MOD_OK) return false;
     g_hour = resolve_time("dKy_getdaytime_hour");
     g_minute = resolve_time("dKy_getdaytime_minute");
     GfxDrawTypeDesc draw = GFX_DRAW_TYPE_DESC_INIT;
@@ -1774,42 +1802,108 @@ void theme(UiElementHandle left, UiElementHandle right, const char* name, const 
     svc_ui->pane_add_text(mod_ctx, right, help, nullptr);
 }
 
-ModResult buildGeneral(ModContext*, UiWindowHandle, UiElementHandle left, UiElementHandle right,
-    void*, ModError*) {
-    svc_ui->pane_add_text(mod_ctx, right,
-        "Game themed mod menu gives each game's tab its pause screen style.", nullptr);
-    svc_ui->pane_add_text(mod_ctx, right,
-        "Automatic lighting sets sunlight, shadow color, haze and sun position. Automatic shading "
-        "sets cel shading. They replace those sliders while on.", nullptr);
-    svc_ui->pane_add_text(mod_ctx, right,
-        "Automatic lighting adjustment lets the look relight the game. Turn it off to keep the "
-        "original game's lighting.", nullptr);
-    svc_ui->pane_add_text(mod_ctx, right,
-        "Automatic skybox color change follows the game's sky colors and keeps Hyrule Castle's "
-        "own skies. Turn it off to keep each style's colors everywhere.", nullptr);
-    svc_ui->pane_add_text(mod_ctx, right,
-        "Weather draws outdoor rain and storms in the style of the current look. Volumetric fog "
-        "changes its color and shape with the look. Both need a look applied.", nullptr);
-    addDropdown(left, "Look", vLook, kNames, 6);
+void note(UiElementHandle pane, const char* text) { svc_ui->pane_add_text(mod_ctx, pane, text, nullptr); }
+void section(UiElementHandle pane, const char* title) { svc_ui->pane_add_section(mod_ctx, pane, title); }
+
+ModResult groupWeather(ModContext*, UiElementHandle pane, void*, ModError*) {
+    section(pane, "Weather");
     static const char* const kWeather[4] = {"Off", "Rain", "Storm", "Dynamic"};
-    addDropdown(left, "Weather", vWeather, kWeather, 4);
-    addToggle(left, "Character and room shading", vChars);
-    addToggle(left, "Volumetric fog", fog::enabled);
-    addNumber(left, "Fog amount", fog::amount, 25, 200, 25, "%");
-    addToggle(left, "Game themed mod menu", vThemed);
-    addToggle(left, "Automatic lighting", vAuto);
-    addToggle(left, "Automatic shading", vAutoShade);
-    addToggle(left, "Automatic lighting adjustment", vAdjust);
-    addToggle(left, "Automatic skybox color change", vSkyMatch);
-    addSliders(left);
+    addDropdown(pane, "Weather", vWeather, kWeather, 4);
+    addToggle(pane, "Thunder sounds", vThunder);
+    note(pane, "Outdoor rain and storms in the style of the current look. Needs a look applied. "
+        "Thunder follows the lightning in storms.");
+    return MOD_OK;
+}
+
+bool fogOff(ModContext*, void*) { return !flag(fog::enabled) || getInt(vLook) == 0; }
+void resetFog(ModContext*, void*) {
+    svc_config->set_int(mod_ctx, fog::amount, 100);
+    for (const fog::Setting& setting : fog::kSettings) svc_config->set_int(mod_ctx, *setting.var, setting.def);
+}
+void addFogNumber(UiElementHandle pane, const char* label, ConfigVarHandle var,
+    int64_t min, int64_t max, int64_t step, const char* suffix) {
+    UiControlDesc c = UI_CONTROL_DESC_INIT;
+    c.kind = UI_CONTROL_NUMBER;
+    c.label = label;
+    c.binding = UI_BINDING_CONFIG_VAR;
+    c.config_var = var;
+    c.min = min; c.max = max; c.step = step;
+    c.suffix = suffix;
+    c.is_disabled = fogOff;
+    svc_ui->pane_add_control(mod_ctx, pane, &c, nullptr);
+}
+ModResult groupFog(ModContext*, UiElementHandle pane, void*, ModError*) {
+    section(pane, "Volumetric fog");
+    addToggle(pane, "Volumetric fog", fog::enabled);
+    addFogNumber(pane, "Fog amount", fog::amount, 25, 200, 25, "%");
+    for (const fog::Setting& setting : fog::kSettings)
+        addFogNumber(pane, setting.label, *setting.var, setting.min, setting.max, setting.step, setting.suffix);
+    addButton(pane, "Reset fog settings", resetFog);
+    note(pane, "The fog's color and shape follow the current look, and these settings adjust it. "
+        "Needs a look applied. Light shafts and glow are not used indoors.");
+    return MOD_OK;
+}
+
+ModResult groupLighting(ModContext*, UiElementHandle pane, void*, ModError*) {
+    section(pane, "Lighting");
+    addToggle(pane, "Automatic lighting adjustment", vAdjust);
+    addToggle(pane, "Automatic lighting", vAuto);
+    addNumber(pane, "Sunlight", vSun, 0, 200, 10, "%");
+    addNumber(pane, "Shadow color", vShadow, 0, 200, 10, "%");
+    addNumber(pane, "Haze", vAir, 0, 200, 10, "%");
+    addNumber(pane, "Sun direction", vSunAngle, 0, 345, 15, " deg");
+    addNumber(pane, "Sun height", vSunHeight, 10, 80, 5, " deg");
+    note(pane, "Automatic lighting adjustment lets the look relight the game. Turn it off to keep "
+        "the original lighting. Automatic lighting replaces the sliders while on.");
+    return MOD_OK;
+}
+
+ModResult groupShading(ModContext*, UiElementHandle pane, void*, ModError*) {
+    section(pane, "Cel shading");
+    addNumber(pane, "Cel shading", vCel, 0, 100, 5, "%");
+    addToggle(pane, "Automatic shading", vAutoShade);
+    addToggle(pane, "Character and room shading", vChars);
+    note(pane, "Automatic shading replaces the slider while on.");
+    return MOD_OK;
+}
+
+ModResult groupSky(ModContext*, UiElementHandle pane, void*, ModError*) {
+    section(pane, "Sky and filters");
+    addToggle(pane, "Automatic skybox color change", vSkyMatch);
     UiControlDesc c = UI_CONTROL_DESC_INIT;
     c.kind = UI_CONTROL_TOGGLE;
     c.label = "Filters (current look)";
     c.get = getCurrentFilter;
     c.set = setCurrentFilter;
     c.is_disabled = noLook;
-    svc_ui->pane_add_control(mod_ctx, left, &c, nullptr);
+    svc_ui->pane_add_control(mod_ctx, pane, &c, nullptr);
+    note(pane, "Skybox color change follows the game's sky colors and keeps Hyrule Castle's own "
+        "skies. Each look's own tab has its animated sky, vibrance and filter sliders.");
+    return MOD_OK;
+}
+
+ModResult groupMenu(ModContext*, UiElementHandle pane, void*, ModError*) {
+    section(pane, "Menu");
+    addToggle(pane, "Game themed mod menu", vThemed);
+    note(pane, "Gives each game's tab its pause screen style. Switch tabs to see the change.");
+    return MOD_OK;
+}
+
+ModResult buildGeneral(ModContext*, UiWindowHandle, UiElementHandle left, UiElementHandle right,
+    void*, ModError*) {
+    section(left, "Look");
+    addDropdown(left, "Look", vLook, kNames, 6);
     addButton(left, "Turn off", useOff);
+    section(left, "Settings");
+    const std::pair<const char*, UiGroupBuildFn> groups[] = {
+        {"Weather", groupWeather}, {"Volumetric fog", groupFog}, {"Lighting", groupLighting},
+        {"Cel shading", groupShading}, {"Sky and filters", groupSky}, {"Menu", groupMenu}};
+    for (const auto& [label, build] : groups) {
+        UiGroupDesc group = UI_GROUP_DESC_INIT;
+        group.label = label;
+        group.build = build;
+        svc_ui->pane_add_group(mod_ctx, left, right, &group, nullptr);
+    }
     return MOD_OK;
 }
 ModResult buildWind(ModContext*, UiWindowHandle, UiElementHandle left, UiElementHandle right,
@@ -1984,7 +2078,8 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
     ts.callback = onTerrainStage;
     if (svc_gfx->register_stage_hook(mod_ctx, GFX_STAGE_SCENE_AFTER_TERRAIN, &ts, &terrainHook) != MOD_OK)
         svc_log->info(mod_ctx, "Characters cannot be shaded separately");
-    if (addSwitch("characterShading", false, &vChars) != MOD_OK || addVar("weather", 0, &vWeather) != MOD_OK || !fog::init() || !initWeather())
+    if (addSwitch("characterShading", false, &vChars) != MOD_OK || addVar("weather", 0, &vWeather) != MOD_OK ||
+        addSwitch("thunderSound", true, &vThunder) != MOD_OK || !fog::init() || !initWeather())
         return mods::set_error(error, MOD_ERROR, "could not set up weather and fog");
 
     UiModsPanelDesc panel = UI_MODS_PANEL_DESC_INIT;

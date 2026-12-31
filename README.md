@@ -1,10 +1,11 @@
-# Lancer's Hyrule Overhaul 3.1.1
+# Lancer's Hyrule Overhaul 3.2.0
 
 Cel shading from the surface normals, plus changes to the game's own lights and haze.
 Press Select, open Hyrule Overhaul, pick a tab and press Apply. Tabs: General, Wind Waker, Breath
 of the Wild, Skyward Sword, Ocarina of Time 3D, Majora's Mask 3D. Textures and models are unchanged.
 
-General tab:
+General tab (pick the look, then a category: Weather, Volumetric fog, Lighting, Cel shading, Sky and
+filters, Menu):
 - Game themed mod menu (off by default): pause screen styles on each game's tab. Switch
   tabs to see the change.
 - Automatic lighting (off): sunlight, shadow color, haze and sun position follow the scene.
@@ -37,10 +38,13 @@ Indoors (dungeons, caves, houses) the game's own lights and haze are kept and ce
 Weather (General tab, off): 3D storms in the current look's style: layered moving storm clouds, rain
 with depth that leans with the wind and hides behind scenery, splashes, mist, and lightning strikes
 that light the clouds and ground. Dynamic rolls a front in, builds to a storm and clears over several
-minutes. No thunder sound, and strikes do no damage.
+minutes. Thunder (the game's own sound, with a Thunder sounds switch, on by default) follows each
+strike, and strikes do no damage.
 Wind Waker look: white wind streaks travel through the world and curl into loops (needs Wind Waker's
 sky, Wind Waker HD or Weather).
 Volumetric fog (General tab, off): its preset follows the look. Remove the standalone fog mod.
+Its category adjusts amount, height, level, drift, light shafts, glow, sky fog, color tint and the
+fog around characters, with a reset button.
 Character and room shading (General tab, off): indoors, characters get two-tone cel shading and rooms get warm light with pools at flames.
 
 Build: cmake -S . -B build [-DDUSKLIGHT_DIR=/path/to/dusklight]; cmake --build build
