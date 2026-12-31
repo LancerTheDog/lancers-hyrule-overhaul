@@ -1,4 +1,4 @@
-# Lancer's Hyrule Overhaul 3.2.0
+# Lancer's Hyrule Overhaul 3.2.1
 
 Cel shading from the surface normals, plus changes to the game's own lights and haze.
 Press Select, open Hyrule Overhaul, pick a tab and press Apply. Tabs: General, Wind Waker, Breath
@@ -15,7 +15,9 @@ filters, Menu):
   Castle keeps its own skies.
 
 Glare is held back in Hyrule Castle, boss rooms and interiors. Blob shadows of objects hidden behind
-walls are not drawn. Each sky tints the level a little, more in the City in the Sky.
+walls are not drawn. The looks brighten only dim colors, never the terrain, and Faron Woods is held back further, so
+bright areas do not wash out.
+Relighting strength (General > Lighting) turns the look's relighting down anywhere. Each sky tints the level a little, more in the City in the Sky.
 
 Wind Waker HD experience (Wind Waker tab, off): soft gradient shading, bloom, warm grade and an
 HD-style sky. An approximation; no Wii U art is used.

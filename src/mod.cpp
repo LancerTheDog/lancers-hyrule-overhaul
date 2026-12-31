@@ -60,6 +60,7 @@ ConfigVarHandle vLook, vSun, vShadow, vAir;
 ConfigVarHandle vCel, vSunAngle, vSunHeight;
 ConfigVarHandle vAuto, vAutoShade;  // automatic lighting, automatic shading
 ConfigVarHandle vAdjust;            // off = the game's own lights and haze
+ConfigVarHandle vRelight;           // how strongly the look relights, percent
 ConfigVarHandle vSkyMatch;          // skies follow the game's own sky colors
 ConfigVarHandle vThemed;            // game themed mod menu
 ConfigVarHandle vWindHd;            // Wind Waker HD experience
@@ -656,6 +657,7 @@ bool indoors() { return stageStarts("D_") || stageStarts("R_"); }
 // other dungeons and interiors some, open areas a little.
 float glareLevel() {
     if (stageStarts("D_MN09")) return 1.f;
+    if (stageStarts("F_SP108")) return 0.8f;  // Faron Woods: its pale, sunlit ground blows out
     const char* stage = dComIfGp_getStartStageName();
     if (stage && stageStarts("D_MN") && std::strlen(stage) == 7) return 0.8f;  // boss arenas
     if (stageStarts("D_") || stageStarts("R_")) return 0.45f;
@@ -737,6 +739,9 @@ struct Saved {
 template <class C>
 void scale(C& c, const Rgb& m, float amount) {
     const auto one = [amount](int v, float k) {
+        // Brightening is halved, and fades out as the game's own color nears full, so scenes that
+        // are already bright don't wash out. Darkening and tints below 1 are unchanged.
+        if (k > 1.f) k = 1.f + (k - 1.f) * 0.5f * std::clamp(1.f - v / 255.f, 0.f, 1.f);
         return std::clamp(int(v * (1.f + (k - 1.f) * amount) + 0.5f), v < 0 ? v : 0, v > 255 ? v : 255);
     };
     c.r = one(c.r, m.r);
@@ -769,15 +774,18 @@ HookAction beforeLight(ModContext*, void* args, void*, void*) {
     saved.fogEnd = t->mFogEndZ;
 
     const Lighting lit = lighting(look);
-    const float shade = lit.shade;
-    const float sun = lit.sun;
-    const float air = lit.air;
+    const float strength = getInt(vRelight) / 100.f;
+    const float shade = lit.shade * strength;
+    const float sun = lit.sun * strength;
+    const float air = lit.air * strength;
     const Rgb key = calm(l.sun, glare);
     scale(t->AmbCol, calm(l.shade, glare), shade);
     scale(t->mLightObj.getLightInfo()->mColor, key, sun);
     for (int i = 0; i < 6; i++) scale(t->mLights[i].getLightInfo()->mColor, key, sun);
     if (t->Type & 0x20) {  // room terrain
-        const Rgb ground = calm(l.ground, glare);
+        // Terrain is never brightened: it is the first thing to blow out.
+        Rgb ground = calm(l.ground, glare);
+        ground = {std::min(1.f, ground.r), std::min(1.f, ground.g), std::min(1.f, ground.b)};
         scale(t->TevColor, ground, sun);
         scale(t->TevKColor, ground, sun);
     }
@@ -786,7 +794,7 @@ HookAction beforeLight(ModContext*, void* args, void*, void*) {
     const bool city = stageStarts("D_MN07");
     if (skyOn(look) && (skyActive || city)) {
         const Rgb tint = skyTint(look);
-        const float amount = city ? 0.40f : 0.14f;
+        const float amount = (city ? 0.40f : 0.14f) * strength;
         scale(t->AmbCol, tint, amount);
         if (t->Type & 0x20) scale(t->TevKColor, tint, amount * 0.5f);
     }
@@ -1847,6 +1855,7 @@ ModResult groupFog(ModContext*, UiElementHandle pane, void*, ModError*) {
 ModResult groupLighting(ModContext*, UiElementHandle pane, void*, ModError*) {
     section(pane, "Lighting");
     addToggle(pane, "Automatic lighting adjustment", vAdjust);
+    addNumber(pane, "Relighting strength", vRelight, 0, 100, 5, "%");
     addToggle(pane, "Automatic lighting", vAuto);
     addNumber(pane, "Sunlight", vSun, 0, 200, 10, "%");
     addNumber(pane, "Shadow color", vShadow, 0, 200, 10, "%");
@@ -2041,6 +2050,7 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
     if (addSwitch("autoLighting", false, &vAuto) != MOD_OK ||
         addSwitch("autoShading", false, &vAutoShade) != MOD_OK ||
         addSwitch("lightingAdjust", true, &vAdjust) != MOD_OK ||
+        addVar("relightStrength", 100, &vRelight) != MOD_OK ||
         addSwitch("skyColorMatch", true, &vSkyMatch) != MOD_OK ||
         addSwitch("themedMenu", false, &vThemed) != MOD_OK ||
         addSwitch("windWakerHd", false, &vWindHd) != MOD_OK)
