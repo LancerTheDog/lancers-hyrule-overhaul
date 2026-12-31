@@ -121,7 +121,7 @@ void onRainStage(ModContext*, const GfxStageContext*, void*) {
             if (g.age > 0.f) g.draw(view, eye, 0.85f, verts);
         }
     }
-    if (storm.thunder > 0.6f) {
+    if (storm.thunder > 0.6f && look != 3) {  // no lightning in Levias's cloud
         storm.nextStrike -= dt;
         if (storm.nextStrike <= 0.f) {
             storm.nextStrike = storm.rng.range(2.5f, 9.f);
@@ -164,10 +164,12 @@ void onRainStage(ModContext*, const GfxStageContext*, void*) {
     u.cloud = storm.cloud;
     u.rain = storm.rain;
     u.time = storm.time;
-    u.flash = storm.thunder > 0.6f ? storm.bolt.brightness() * 0.55f : 0.f;
+    u.flash = storm.thunder > 0.6f && look != 3 ? storm.bolt.brightness() * 0.55f : 0.f;
     u.pixel = 2.f * std::tan(cam.fovy * 0.0087266463f) / 1080.f;
     const float a = (g_env_light.daytime - 90.f) * 0.0174532925f;
     u.day = std::clamp((std::sin(a) + 0.15f) / 0.40f, 0.f, 1.f);
+    const float low = std::clamp((std::fabs(std::sin(a)) - 0.05f) / 0.40f, 0.f, 1.f);
+    u.pad = look == 3 ? 0.f : 1.f - low * low * (3.f - 2.f * low);  // 1 around sunrise and sunset
 
     GfxRange uniform{}, range{};
     if (svc_gfx->push_uniform(mod_ctx, &u, sizeof(u), &uniform) != MOD_OK) return;

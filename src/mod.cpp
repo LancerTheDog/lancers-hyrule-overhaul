@@ -513,12 +513,15 @@ fn toonSea(d: vec3f, t: f32) -> vec3f {
     var low = vec3f(0.55, 0.88, 0.96);
     var evening = vec3f(1.00, 0.55, 0.30);
     if (mode == 2) { top = vec3f(0.22, 0.46, 0.80); low = vec3f(0.72, 0.84, 0.92); evening = vec3f(1.00, 0.62, 0.38); }
-    if (mode == 3) { top = vec3f(0.38, 0.60, 0.88); low = vec3f(0.90, 0.93, 0.86); evening = vec3f(0.96, 0.64, 0.60); }
+    if (mode == 3) { top = vec3f(0.50, 0.72, 0.86); low = vec3f(0.91, 0.90, 0.82); evening = vec3f(0.96, 0.64, 0.60); }
     if (mode == 4) { top = vec3f(0.01, 0.34, 0.94); low = vec3f(0.58, 0.95, 0.99); evening = vec3f(1.00, 0.36, 0.22); }
     if (mode == 6) { top = vec3f(0.00, 0.30, 0.82); low = vec3f(0.60, 0.91, 1.00); evening = vec3f(1.00, 0.56, 0.26); }
     if (mode == 5) { top = vec3f(0.16, 0.12, 0.38); low = vec3f(0.54, 0.48, 0.72); evening = vec3f(0.86, 0.36, 0.34); }
-    top = mix(vec3f(0.015, 0.025, 0.09), top, day);
-    low = mix(vec3f(0.07, 0.11, 0.24), low, day);
+    var nightTop = vec3f(0.015, 0.025, 0.09);
+    var nightLow = vec3f(0.07, 0.11, 0.24);
+    if (mode == 3) { nightTop = vec3f(0.07, 0.11, 0.25); nightLow = vec3f(0.12, 0.14, 0.33); }   // deep navy
+    top = mix(nightTop, top, day);
+    low = mix(nightLow, low, day);
     low = mix(low, evening, dusk * 0.8);
     if (mode == 4) { top = mix(top, vec3f(0.74, 0.07, 0.30), dusk * 0.85); }   // crimson evenings
     // Automatic sky color: lean on the colors the game itself has chosen for this moment.
@@ -532,8 +535,20 @@ fn toonSea(d: vec3f, t: f32) -> vec3f {
     let cell = d.xz / (abs(d.y) + 0.35) * 130.0;
     let star = step(0.992, hash(floor(cell))) * smoothstep(0.35, 0.05, length(fract(cell) - 0.5));
     c += vec3f(star) * (1.0 - day) * smoothstep(0.02, 0.2, d.y) * (0.7 + 0.3 * sin(t * 2.0 + hash(floor(cell)) * 40.0));
+    if (mode == 3) {             // soft round stars in white, blue and pink
+        let sp = d.xz / (abs(d.y) + 0.6) * 26.0;
+        let id = floor(sp);
+        let at = vec2f(hash(id + 3.1), hash(id + 8.7)) * 0.6 + 0.2;
+        let size = 0.05 + 0.09 * hash(id + 5.3);
+        let dotA = smoothstep(size, size * 0.3, length(fract(sp) - at)) * step(0.72, hash(id + 1.9));
+        var tint = vec3f(0.92, 0.95, 1.00);
+        let pick = hash(id + 12.4);
+        if (pick > 0.60) { tint = vec3f(0.55, 0.85, 1.00); }
+        if (pick > 0.82) { tint = vec3f(1.00, 0.55, 0.90); }
+        c = mix(c, tint, dotA * (1.0 - day) * smoothstep(0.0, 0.12, d.y) * (0.8 + 0.2 * sin(t * 1.5 + pick * 40.0)));
+    }
     let sd = dot(d, sunDir);
-    c += vec3f(1.0, 0.90, 0.65) * (smoothstep(0.9990, 0.9993, sd) + pow(max(sd, 0.0), 200.0) * 0.35) * step(0.0, d.y);
+    c += vec3f(1.0, 0.90, 0.65) * (smoothstep(0.9990, 0.9993, sd) + pow(max(sd, 0.0), 200.0) * 0.35) * smoothstep(-0.06, 0.02, d.y);
     let moonSize = 0.9993;
     if (mode == 4) {
         c += vec3f(1.0, 0.62, 0.15) * (pow(max(sd, 0.0), 14.0) * 0.55 + pow(max(sd, 0.0), 90.0) * 0.6) * dusk;
@@ -570,7 +585,7 @@ fn toonSea(d: vec3f, t: f32) -> vec3f {
         let q = uv * 0.85 + dab + wind * 0.7;
         let n = fbm(q);
         let wash = floor(smoothstep(0.40, 0.72, n) * 3.0 + 0.5) / 3.0;
-        c = mix(c, lit * mix(vec3f(0.90, 0.86, 1.0), vec3f(1.0, 0.98, 0.93), wash), wash * 0.92 * fadeIn);
+        c = mix(c, lit * mix(vec3f(0.90, 0.86, 1.0), vec3f(1.0, 0.98, 0.93), wash), wash * 0.92 * fadeIn * (0.15 + 0.85 * max(day, dusk)));
     } else if (mode == 4) {      // thin streaked wisps and small broken puffs
         let s = vec2f(uv.x * 0.85 + uv.y * 0.50, uv.y * 0.85 - uv.x * 0.50) + wind * 0.8;
         let warp = fbm(s * 1.7);
@@ -596,6 +611,12 @@ fn toonSea(d: vec3f, t: f32) -> vec3f {
             smoothstep(0.42, 0.70, n) * fadeIn);
     }
 
+    if (mode == 3) {             // a soft cloud floor that melts into the horizon
+        let n = fbm(d.xz / (abs(d.y) + 0.12) * 0.8 + wind * 0.6);
+        let floorTint = mix(low, lit * vec3f(1.00, 0.95, 0.86), 0.25 + 0.55 * smoothstep(0.35, 0.70, n));
+        c = mix(c, mix(low, floorTint, 0.35 + 0.65 * max(day, dusk)), smoothstep(0.05, -0.10, d.y));
+    }
+
     if (mode == 6) {
         // Sunset and night: mauve sky, orange horizon, soft slate clouds, a yellow crescent.
         let eve = max(dusk, 1.0 - day);
@@ -619,36 +640,14 @@ fn toonSea(d: vec3f, t: f32) -> vec3f {
         c = mix(c, sky, eve);
     }
 
-    // Horizon scenery, seen only where the world leaves the sky open.
-    let az = vec2f(d.x, d.z) / max(length(d.xz), 0.001);
-    let haze = mix(vec3f(0.05, 0.08, 0.16), low, 0.45 + 0.35 * day);
-    if (mode == 1 || mode == 6) {             // open sea with glints
-        let sea = mix(vec3f(0.02, 0.06, 0.14), vec3f(0.05, 0.45, 0.70), day);
-        let glint = step(0.78, noise(vec2f(atan2(d.z, d.x) * 90.0, d.y * 400.0 + t * 1.5)));
-        c = mix(c, mix(low, sea + glint * 0.15 * day, smoothstep(0.0, 0.08, -d.y)), step(d.y, 0.0));
-    } else if (mode == 3) {      // a sea of clouds
-        let n = fbm(d.xz / (abs(d.y) + 0.08) * 0.9 + wind);
-        let sheet = lit * mix(vec3f(0.72, 0.74, 0.92), vec3f(1.0, 0.99, 0.96), smoothstep(0.35, 0.70, n));
-        c = mix(c, sheet, smoothstep(0.05, -0.01, d.y - (n - 0.5) * 0.05));
-    } else {                     // distant ridges: mountains, hills or crags
-        var height = 0.12;
-        var rough = 4.0;
-        var land = vec3f(0.30, 0.42, 0.55);
-        if (mode == 4) { height = 0.085; rough = 2.2; land = vec3f(0.30, 0.52, 0.16); }
-        if (mode == 5) { height = 0.11; rough = 7.0; land = vec3f(0.18, 0.12, 0.30); }
-        land = mix(land * 0.25, land, day);
-        let far = height * fbm(az * rough + 3.0);
-        let near = height * 0.65 * fbm(az * rough * 1.7 + 11.0);
-        c = mix(c, mix(land, haze, 0.6), smoothstep(far + 0.002, far - 0.002, d.y));
-        c = mix(c, mix(land, haze, 0.25), smoothstep(near + 0.002, near - 0.002, d.y));
-    }
-    if (mode == 6) {             // a bank of tall clouds standing on the sea
+    if (mode == 6) {             // a bank of tall clouds, fading out below the horizon
+        let az = d.xz / max(length(d.xz), 0.001);
         let tall = 0.03 + 0.20 * smoothstep(0.35, 0.80, fbm(az * 2.6 + 4.0));
         let puff = (fbm(vec2f(az.x + az.y, d.y * 2.0) * 11.0) - 0.5) * 0.09;
-        let bank = smoothstep(tall + 0.006, tall - 0.006, d.y + puff) * step(0.0, d.y);
+        let bank = smoothstep(tall + 0.006, tall - 0.006, d.y + puff) * smoothstep(-0.14, 0.04, d.y);
         c = mix(c, lit * mix(vec3f(0.70, 0.84, 0.98), vec3f(1.0), smoothstep(0.0, tall, d.y)), bank * 0.92 * (1.0 - max(dusk, 1.0 - day)));
     }
-    if (mirrored) { c *= vec3f(0.84, 0.90, 0.96); }   // reflection is a little dimmer
+    if (mirrored) { c *= mix(vec3f(1.0), vec3f(0.84, 0.90, 0.96), smoothstep(0.0, 0.10, -below.y)); }   // reflection is a little dimmer
     if (sea) {
         let lit = mix(vec3f(0.16, 0.22, 0.42), vec3f(1.0), day);
         var water = toonSea(below, t) * mix(lit, evening * 1.15, dusk * 0.45);
@@ -849,7 +848,7 @@ void onSkyStage(ModContext*, const GfxStageContext* stage, void*) {
     }
     static const auto start = std::chrono::steady_clock::now();
     u.mode = windHd(look) ? 6.f : float(look);
-    if (flag(vSkyMatch)) {
+    if (flag(vSkyMatch) && look != 3) {
         const auto take = [](float (&out)[4], const GXColorS10& c, float weight) {
             if (c.r + c.g + c.b <= 30) return;  // not set here
             out[0] = std::clamp(c.r / 255.f, 0.f, 1.f);
@@ -1783,7 +1782,7 @@ ModResult groupSky(ModContext*, UiElementHandle pane, void*, ModError*) {
     svc_ui->pane_add_control(mod_ctx, pane, &c, nullptr);
     note(pane, "Skybox color change follows the game's sky colors and keeps Hyrule Castle's own "
         "skies. Each look's own tab has its animated sky, vibrance and filter sliders. Mirrored "
-        "horizon reflects the sky and distant land below the horizon, with waves in City in the Sky.");
+        "horizon reflects the sky below the horizon, with waves in City in the Sky.");
     return MOD_OK;
 }
 

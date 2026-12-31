@@ -53,9 +53,46 @@ struct Pal { dark: vec3f, light: vec3f, haze: vec3f, ground: vec3f, drop: vec3f 
 fn palette(m: i32) -> Pal {
     if (m == 1) { return Pal(vec3f(0.07, 0.13, 0.20), vec3f(0.17, 0.29, 0.38), vec3f(0.10, 0.27, 0.34), vec3f(0.48, 0.70, 0.86), vec3f(0.62, 0.84, 0.92)); }
     if (m == 2) { return Pal(vec3f(0.17, 0.20, 0.19), vec3f(0.42, 0.47, 0.43), vec3f(0.32, 0.39, 0.35), vec3f(0.70, 0.78, 0.70), vec3f(0.80, 0.86, 0.86)); }
-    if (m == 3) { return Pal(vec3f(0.33, 0.30, 0.46), vec3f(0.66, 0.62, 0.74), vec3f(0.55, 0.53, 0.66), vec3f(0.78, 0.76, 0.90), vec3f(0.90, 0.88, 1.00)); }
+    if (m == 3) { return Pal(vec3f(0.34, 0.43, 0.46), vec3f(0.47, 0.62, 0.62), vec3f(0.40, 0.53, 0.55), vec3f(0.80, 0.92, 0.92), vec3f(0.78, 0.90, 0.90)); }
     if (m == 4) { return Pal(vec3f(0.12, 0.11, 0.17), vec3f(0.30, 0.28, 0.36), vec3f(0.19, 0.19, 0.26), vec3f(0.56, 0.58, 0.68), vec3f(0.64, 0.70, 0.84)); }
     return Pal(vec3f(0.10, 0.07, 0.15), vec3f(0.29, 0.22, 0.36), vec3f(0.20, 0.15, 0.29), vec3f(0.60, 0.50, 0.76), vec3f(0.66, 0.60, 0.90));
+}
+
+// Skyward Sword: the thick, soft teal cloud that surrounds Levias. 3D noise on the view direction
+// wraps the whole view with round puffs and no horizon line or stretching.
+fn hash3(p: vec3f) -> f32 {
+    var q = fract(p * 0.1031);
+    q += dot(q, q.zyx + 31.32);
+    return fract((q.x + q.y) * q.z);
+}
+fn noise3(p: vec3f) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let w = f * f * (3.0 - 2.0 * f);
+    let a = mix(mix(hash3(i), hash3(i + vec3f(1.0, 0.0, 0.0)), w.x),
+                mix(hash3(i + vec3f(0.0, 1.0, 0.0)), hash3(i + vec3f(1.0, 1.0, 0.0)), w.x), w.y);
+    let b = mix(mix(hash3(i + vec3f(0.0, 0.0, 1.0)), hash3(i + vec3f(1.0, 0.0, 1.0)), w.x),
+                mix(hash3(i + vec3f(0.0, 1.0, 1.0)), hash3(i + vec3f(1.0, 1.0, 1.0)), w.x), w.y);
+    return mix(a, b, w.z);
+}
+fn billow(p: vec3f) -> f32 {
+    var q = p;
+    var a = 0.55;
+    var v = 0.0;
+    for (var i = 0; i < 4; i++) {
+        v += a * noise3(q);
+        q = q * 2.1 + vec3f(17.1, 9.2, 5.7);
+        a *= 0.48;
+    }
+    return v;
+}
+fn levias(d: vec3f, pal: Pal) -> vec4f {
+    let drift = vec3f(u.time * 0.030, u.time * 0.008, 0.0);
+    let big = billow(d * 3.0 + drift);
+    let puff = billow(d * 7.0 - drift * 1.7 + vec3f(31.0));
+    var c = mix(pal.dark, pal.light, smoothstep(0.36, 0.66, big * 0.65 + puff * 0.35));
+    c *= 0.40 + 0.60 * u.day;
+    return vec4f(c, clamp(u.cloud * 1.1, 0.0, 0.98));
 }
 
 // Cloud deck: a high heavy layer and faster ragged scud under it, both driven by the wind.
@@ -89,6 +126,8 @@ fn clouds(d: vec3f, m: i32, pal: Pal) -> vec4f {
     c = mix(c, mix(pal.dark, pal.light, shade), body);
     c = mix(c, pal.dark * 0.8 + pal.light * 0.12, scud * 0.85);
     c *= 0.40 + 0.60 * u.day;
+    // Sunrise and sunset: warm light under the clouds, strongest near the horizon.
+    let glow = u.pad * (1.0 - smoothstep(0.0, 0.45, d.y));
     // Lightning lights the cloud around the strike from inside.
     let to = normalize(u.strike.xyz - u.eye.xyz + vec3f(0.0, 2500.0, 0.0));
     let near = pow(max(dot(d, to), 0.0), 9.0);
@@ -96,7 +135,8 @@ fn clouds(d: vec3f, m: i32, pal: Pal) -> vec4f {
     var a = max(max(body, scud), sheet) * u.cloud;
     a = a * smoothstep(-0.04, 0.05, d.y) + (1.0 - smoothstep(-0.04, 0.05, d.y)) * u.cloud * 0.6;
     c = mix(c, pal.haze * (0.40 + 0.60 * u.day), 1.0 - smoothstep(0.0, 0.22, d.y));
-    return vec4f(c, clamp(a, 0.0, 0.97));
+    c = mix(c, vec3f(0.78, 0.42, 0.30), glow * 0.55);
+    return vec4f(c, clamp(a * (1.0 - 0.45 * glow), 0.0, 0.97));
 }
 
 // Rain as concentric curtains around the camera, so drops have depth and parallax and are
@@ -106,7 +146,7 @@ fn rainAt(dir: vec3f, limit: f32, m: i32) -> f32 {
     var width = 0.55; var fill = 0.55; var lean = 0.16; var gain = 0.65;
     if (m == 1) { spacing = 75.0; period = 520.0; len = 0.34; speed = 1700.0; width = 1.1; fill = 0.50; lean = 0.10; gain = 0.60; }
     if (m == 2) { spacing = 30.0; period = 230.0; len = 0.20; speed = 2300.0; width = 0.60; fill = 0.55; lean = 0.20; gain = 0.75; }
-    if (m == 3) { spacing = 46.0; period = 300.0; len = 0.20; speed = 1300.0; width = 1.1; fill = 0.45; lean = 0.14; gain = 0.45; }
+    if (m == 3) { spacing = 46.0; period = 300.0; len = 0.20; speed = 1300.0; width = 0.7; fill = 0.30; lean = 0.08; gain = 0.16; }
     if (m == 4) { spacing = 40.0; period = 340.0; len = 0.50; speed = 2100.0; width = 0.75; fill = 0.55; lean = 0.30; gain = 0.55; }
     if (m == 5) { spacing = 30.0; period = 300.0; len = 0.45; speed = 2000.0; width = 0.70; fill = 0.65; lean = 0.12; gain = 0.60; }
     let flatLen = length(dir.xz);
@@ -156,18 +196,19 @@ fn rainAt(dir: vec3f, limit: f32, m: i32) -> f32 {
     var c = src.rgb;
 
     if (sky) {
-        let cl = clouds(dir, m, pal);
+        var cl: vec4f;
+        if (m == 3) { cl = levias(dir, pal); } else { cl = clouds(dir, m, pal); }
         c = mix(c, cl.rgb, cl.a);
     } else {
         // Overcast light: duller, cooler ground.
         let grey = vec3f(luma(c));
         c = mix(c, grey, u.cloud * select(0.30, 0.10, m == 1));
-        c *= mix(vec3f(1.0), pal.ground, u.cloud * 0.85);
+        c *= mix(vec3f(1.0), pal.ground, u.cloud * 0.85 * (1.0 - 0.6 * u.pad));
         // Mist that drifts in sheets on the wind.
         let sheet = fbm((at.xz - u.wind.xz * u.time * 420.0) / 1400.0 + vec2f(at.y / 900.0, 0.0));
         var mist = (1.0 - exp(-max(dist - 500.0, 0.0) / select(11000.0, 6500.0, m == 2))) * u.rain;
         mist *= 0.55 + 0.9 * sheet;
-        c = mix(c, pal.haze * light, clamp(mist, 0.0, 0.80));
+        c = mix(c, mix(pal.haze * light, vec3f(0.55, 0.34, 0.30), u.pad * 0.6), clamp(mist, 0.0, 0.80));
         // Splash rings on flat ground.
         if (dist < 2600.0 && u.rain > 0.05) {
             let px = vec2f(1.0) / size;
