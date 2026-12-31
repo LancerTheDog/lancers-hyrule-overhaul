@@ -65,6 +65,7 @@ ConfigVarHandle vWindHd;            // Wind Waker HD experience
 ConfigVarHandle vMirror;            // reflect the sky and scenery below the horizon
 ConfigVarHandle vCitySea;           // Wind Waker style sea under City in the Sky
 ConfigVarHandle vSky[5];       // automatic sky and clouds, one switch per look
+ConfigVarHandle vOmen;         // night skies that change color as the night passes
 GfxDrawTypeHandle skyType = 0;
 GfxStageHookHandle skyHook = 0;
 WGPURenderPipeline skyPipeline = nullptr;
@@ -647,6 +648,18 @@ fn toonSea(d: vec3f, t: f32) -> vec3f {
         let bank = smoothstep(tall + 0.006, tall - 0.006, d.y + puff) * smoothstep(-0.14, 0.04, d.y);
         c = mix(c, lit * mix(vec3f(0.70, 0.84, 0.98), vec3f(1.0), smoothstep(0.0, tall, d.y)), bank * 0.92 * (1.0 - max(dusk, 1.0 - day)));
     }
+    // Ominous nights: indigo at dusk, then plum, ember red and a sickly gold before dawn.
+    // pad is the strength. Applied to every look's sky, keeping its clouds and stars.
+    if (u.pad > 0.0) {
+        let k = clamp(fract((u.hour - 270.0) / 360.0 + 0.02) * 2.0, 0.0, 1.0) * 3.0;
+        var hi = array<vec3f, 4>(vec3f(0.05, 0.07, 0.22), vec3f(0.20, 0.03, 0.24), vec3f(0.30, 0.01, 0.03), vec3f(0.16, 0.20, 0.08));
+        var lo = array<vec3f, 4>(vec3f(0.14, 0.24, 0.40), vec3f(0.52, 0.14, 0.42), vec3f(0.95, 0.24, 0.05), vec3f(0.86, 0.70, 0.22));
+        let i = i32(min(floor(k), 2.0));
+        let f = k - f32(i);
+        let omen = mix(mix(lo[i], lo[i + 1], f), mix(hi[i], hi[i + 1], f), pow(up, 0.5));
+        let light = dot(c, vec3f(0.2126, 0.7152, 0.0722));
+        c = mix(c, omen * (0.65 + 1.6 * light), u.pad * 0.85);
+    }
     if (mirrored) { c *= mix(vec3f(1.0), vec3f(0.84, 0.90, 0.96), smoothstep(0.0, 0.10, -below.y)); }   // reflection is a little dimmer
     if (sea) {
         let lit = mix(vec3f(0.16, 0.22, 0.42), vec3f(1.0), day);
@@ -693,9 +706,17 @@ float glareLevel() {
     return 0.2f;
 }
 
+int64_t getInt(ConfigVarHandle var);
+ModResult addVar(const char* name, int64_t def, ConfigVarHandle* out);
+ModResult addSwitch(const char* name, bool def, ConfigVarHandle* out);
+#include "city.inc"
+
 bool windHd(int64_t look) { return look == 1 && flag(vWindHd); }
+bool stareOn(int64_t look);
+// The staring moon and the ominous nights bring the mod's sky with them.
 bool skyOn(int64_t look) {
-    return look >= 1 && look <= kLookCount && (flag(vSky[look - 1]) || windHd(look));
+    return look >= 1 && look <= kLookCount &&
+           (flag(vSky[look - 1]) || windHd(look) || flag(vOmen) || stareOn(look) || cityCycleOn());
 }
 
 // Shading values in use: the sliders, or in Automatic mode values that follow the look, the
@@ -705,7 +726,7 @@ Lighting lighting(int64_t look) {
     Lighting out{getInt(vCel) / 100.f, float(getInt(vSunAngle)), float(getInt(vSunHeight))};
     const float b = sceneBright;
     if (flag(vAuto)) {
-        const float time = g_env_light.daytime;  // 0..360, 15 per hour
+        const float time = modHour();  // 0..360, 15 per hour
         const float arc = std::fabs(std::sin((time - 90.f) * 0.0174532925f));
         out.azimuth = time;
         out.height = 15.f + 55.f * arc;
@@ -717,7 +738,6 @@ Lighting lighting(int64_t look) {
     return out;
 }
 
-// Watches the game's lighting without changing it.
 HookAction watchLight(ModContext*, void* args, void*, void*) {
     auto* t = mods::arg<dKy_tevstr_c*>(args, 2);
     if (t && (t->Type & 0x20)) {  // room terrain tells how bright the area is
@@ -795,6 +815,11 @@ void onCelDraw(ModContext*, const GfxDrawContext* dc, const void* data, size_t s
     wgpuBindGroupLayoutRelease(layout);
 }
 
+#include "moon.inc"
+
+bool moonOn(int64_t look) { return look == 5 && flag(vMoon); }
+bool stareOn(int64_t look) { return moonOn(look) && flag(vMoonStare); }
+
 void onSkyDraw(ModContext*, const GfxDrawContext* dc, const void* data, size_t size, void*) {
     if (size != sizeof(SkyPayload)) return;
     SkyPayload pl;
@@ -821,23 +846,50 @@ void afterSkyDraw(ModContext*, void*, void*, void*) {
     if (!g_env_light.hide_vrbox) skyFrames = 8;
 }
 
+float savedMoonAlpha = -1.f;
+
 HookAction beforeGameSun(ModContext*, void*, void*, void*) {
-    return skyActive ? HOOK_SKIP_ORIGINAL : HOOK_CONTINUE;
+    if (skyActive) return HOOK_SKIP_ORIGINAL;
+    // Our moon stands in for the game's: keep the sun, draw its moon fully clear.
+    dKankyo_sun_Packet* sun = g_env_light.mpSunPacket;
+    if (sun && moonFile.data && moonOn(getInt(vLook)) && !stageStarts("F_SP200") && !dKy_darkworld_check()) {
+        savedMoonAlpha = sun->mMoonAlpha;
+        sun->mMoonAlpha = 0.f;
+    }
+    return HOOK_CONTINUE;
+}
+
+void afterGameSun(ModContext*, void*, void*, void*) {
+    if (savedMoonAlpha >= 0.f && g_env_light.mpSunPacket) g_env_light.mpSunPacket->mMoonAlpha = savedMoonAlpha;
+    savedMoonAlpha = -1.f;
 }
 
 void onSkyStage(ModContext*, const GfxStageContext* stage, void*) {
     skyActive = false;
+    stepCityClock();
     const int64_t look = getInt(vLook);
     if (look < 1 || look > kLookCount || !stage || !stage->game_view) return;
-    const bool on = skyOn(look);
+    const bool on = skyOn(look), moon = moonOn(look);
     // Hyrule Castle has its own storm-and-barrier skies. With automatic sky color on they stay.
-    if (flag(vSkyMatch) && stageStarts("D_MN09")) return;
+    const bool ownSky = flag(vSkyMatch) && stageStarts("D_MN09");
     // Areas without a sky keep their own, and so does the Twilight Realm.
     const bool hasSky = skyWatched ? skyFrames > 0 : !g_env_light.hide_vrbox;
-    if (!on || !hasSky || dKy_darkworld_check()) return;
+    if ((!on && !moon) || !hasSky || dKy_darkworld_check()) return;
 
     CameraInfo cam = CAMERA_INFO_INIT;
     if (svc_camera->get_camera(mod_ctx, stage->game_view, &cam) != MOD_OK) return;
+
+    if (cityStage()) {  // remembered for the "put the moon here" button
+        const float x = -cam.world_from_view[8], z = -cam.world_from_view[10];
+        cityViewYaw = (int(std::lround(std::atan2(x, z) * 57.29578f)) + 360) % 360;
+    }
+    static const auto start = std::chrono::steady_clock::now();
+    const float seconds = std::fmod(std::chrono::duration<float>(std::chrono::steady_clock::now() - start).count(), 3600.f);
+    // The moon alone, over the game's own sky.
+    if (!on || ownSky) {
+        if (moon) queueMoon(cam);
+        return;
+    }
 
     SkyUniforms u{};
     std::memcpy(u.viewFromProj, cam.view_from_proj, sizeof(u.viewFromProj));
@@ -846,9 +898,8 @@ void onSkyStage(ModContext*, const GfxStageContext* stage, void*) {
         u.view1[i] = cam.view_from_world[4 + i];
         u.view2[i] = cam.view_from_world[8 + i];
     }
-    static const auto start = std::chrono::steady_clock::now();
     u.mode = windHd(look) ? 6.f : float(look);
-    if (flag(vSkyMatch) && look != 3) {
+    if (flag(vSkyMatch) && look != 3 && !cityCycleOn()) {
         const auto take = [](float (&out)[4], const GXColorS10& c, float weight) {
             if (c.r + c.g + c.b <= 30) return;  // not set here
             out[0] = std::clamp(c.r / 255.f, 0.f, 1.f);
@@ -864,13 +915,20 @@ void onSkyStage(ModContext*, const GfxStageContext* stage, void*) {
     u.wx[0] = flag(vMirror) ? 1.f : 0.f;
     u.wx[1] = city ? 1.f : 0.f;
     u.wx[2] = city && look == 1 && flag(vCitySea) ? 1.f : 0.f;
-    u.time = std::fmod(std::chrono::duration<float>(std::chrono::steady_clock::now() - start).count(), 3600.f);
-    u.hour = g_env_light.daytime;
+    u.time = seconds;
+    u.hour = modHour();
+    // Night only, fading in around sunset. With the moon out they deepen as the three days pass.
+    if (flag(vOmen) || stareOn(look)) {
+        const float sun = std::sin((u.hour - 90.f) * 0.0174532925f);
+        const float night = 1.f - std::clamp((sun + 0.05f) / 0.35f, 0.f, 1.f);
+        u.pad = night * (stareOn(look) && !flag(vOmen) ? 0.45f + 0.55f * moonCycle() : 1.f);
+    }
 
     GfxRange range{};
     if (svc_gfx->push_uniform(mod_ctx, &u, sizeof(u), &range) != MOD_OK) return;
     SkyPayload pl{range.offset, range.size};
     skyActive = svc_gfx->push_draw(mod_ctx, skyType, &pl, sizeof(pl)) == MOD_OK;
+    if (moon) queueMoon(cam);
 }
 
 void onFilterDraw(ModContext*, const GfxDrawContext* dc, const void* data, size_t size, void*) {
@@ -1773,6 +1831,9 @@ ModResult groupSky(ModContext*, UiElementHandle pane, void*, ModError*) {
     section(pane, "Sky and filters");
     addToggle(pane, "Automatic skybox color change", vSkyMatch);
     addToggle(pane, "Mirrored horizon", vMirror);
+    addToggle(pane, "Color-shifting night skies", vOmen);
+    addToggle(pane, "City in the Sky day and night", vCityCycle);
+    addNumber(pane, "City day length", vCityMinutes, 1, 48, 1, " min");
     UiControlDesc c = UI_CONTROL_DESC_INIT;
     c.kind = UI_CONTROL_TOGGLE;
     c.label = "Filters (current look)";
@@ -1865,6 +1926,15 @@ ModResult buildMajora(ModContext*, UiWindowHandle, UiElementHandle left, UiEleme
     addSliders(left);
     addToggle(left, "Automatic sky and clouds (Majora's Mask 3D)", vSky[4]);
     addToggle(left, "Automatic vibrance (Majora's Mask 3D)", vVibrance[4]);
+    addToggle(left, "Majora's moon", vMoon);
+    addToggle(left, "Moon: stare and close in", vMoonStare);
+    addToggle(left, "Moon: stays in City in the Sky", vMoonStays);
+    UiControlDesc place = UI_CONTROL_DESC_INIT;
+    place.kind = UI_CONTROL_BUTTON;
+    place.label = "Put the city moon where I'm looking";
+    place.on_pressed = placeCityMoon;
+    place.is_disabled = notInCity;
+    svc_ui->pane_add_control(mod_ctx, left, &place, nullptr);
     addFilters(left, 4, "Majora's Mask 3D filters");
     return MOD_OK;
 }
@@ -1943,6 +2013,7 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
     if (svc_gfx->register_draw_type(mod_ctx, &sd, &skyType) != MOD_OK ||
         svc_gfx->register_stage_hook(mod_ctx, GFX_STAGE_SCENE_BEGIN, &ss, &skyHook) != MOD_OK)
         return mods::set_error(error, MOD_ERROR, "could not hook the sky");
+    if (!initMoon()) return mods::set_error(error, MOD_ERROR, "could not set up the moon");
     skyWatched = mods::hook::add_post<SkyDraw>(afterSkyDraw) == MOD_OK;
 
     if (addSwitch("autoLighting", false, &vAuto) != MOD_OK ||
@@ -1951,7 +2022,11 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
         addSwitch("themedMenu", false, &vThemed) != MOD_OK ||
         addSwitch("windWakerHd", false, &vWindHd) != MOD_OK ||
         addSwitch("mirrorHorizon", false, &vMirror) != MOD_OK ||
-        addSwitch("citySea", false, &vCitySea) != MOD_OK)
+        addSwitch("citySea", false, &vCitySea) != MOD_OK ||
+        addSwitch("ominousNights", false, &vOmen) != MOD_OK ||
+        addSwitch("moonReplace", true, &vMoon) != MOD_OK ||
+        addSwitch("moonStare", false, &vMoonStare) != MOD_OK ||
+        addVar("cityMoonYaw", 34, &vCityYaw) != MOD_OK)
         return mods::set_error(error, MOD_ERROR, "could not register settings");
 
     GfxDrawTypeDesc fd = GFX_DRAW_TYPE_DESC_INIT;
@@ -1973,6 +2048,7 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
         svc_gfx->register_stage_hook(
             mod_ctx, GFX_STAGE_SCENE_AFTER_OPAQUE, &cs, &celHook) != MOD_OK)
         return mods::set_error(error, MOD_ERROR, "could not hook cel shading");
+    if (!initCity()) return mods::set_error(error, MOD_ERROR, "could not set up the city's day and night");
     if (mods::hook::add_pre<ApplyLight>(watchLight) != MOD_OK)
         return mods::set_error(error, MOD_ERROR, "could not hook the game's lighting");
 
@@ -1981,6 +2057,7 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
     if (mods::hook::add_pre<GameSun>(beforeGameSun) != MOD_OK ||
         mods::hook::add_pre<GameFlare>(beforeGameSun) != MOD_OK)
         svc_log->info(mod_ctx, "Could not hide the game's sun");
+    mods::hook::add_post<GameSun>(afterGameSun);
     GfxStageHookDesc ts = GFX_STAGE_HOOK_DESC_INIT;
     ts.callback = onTerrainStage;
     if (svc_gfx->register_stage_hook(mod_ctx, GFX_STAGE_SCENE_AFTER_TERRAIN, &ts, &terrainHook) != MOD_OK)
@@ -2009,6 +2086,8 @@ MOD_EXPORT ModResult mod_update(ModError*) {
 MOD_EXPORT ModResult mod_shutdown(ModError*) {
     fog::shutdown();
     shutdownWeather();
+    shutdownMoon();
+    shutdownCity();
     if (terrainHook) svc_gfx->unregister_stage_hook(mod_ctx, terrainHook);
     if (celHook) svc_gfx->unregister_stage_hook(mod_ctx, celHook);
     if (celType) svc_gfx->unregister_draw_type(mod_ctx, celType);

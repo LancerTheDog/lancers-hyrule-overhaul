@@ -128,12 +128,13 @@ struct Gust {
 
 // How each game draws its bolts: color, thickness, how ragged, how much it forks.
 struct BoltStyle { float glow[3], core[3], width, jag; int levels, forks; };
-inline const BoltStyle kBolts[5] = {
+inline const BoltStyle kBolts[6] = {
     {{0.62f, 0.66f, 1.00f}, {1.00f, 1.00f, 1.00f}, 0.0065f, 0.17f, 3, 1},  // Wind Waker: fat zigzags
     {{0.35f, 1.00f, 0.72f}, {0.90f, 1.00f, 0.95f}, 0.0028f, 0.12f, 6, 7},  // Breath of the Wild
     {{0.95f, 0.62f, 0.92f}, {1.00f, 0.96f, 1.00f}, 0.0045f, 0.11f, 5, 3},  // Skyward Sword
     {{0.62f, 0.55f, 1.00f}, {0.96f, 0.95f, 1.00f}, 0.0040f, 0.13f, 5, 3},  // Ocarina of Time 3D
     {{0.74f, 0.36f, 1.00f}, {0.97f, 0.90f, 1.00f}, 0.0040f, 0.14f, 5, 5},  // Majora's Mask 3D
+    {{0.66f, 0.80f, 1.00f}, {1.00f, 1.00f, 1.00f}, 0.0030f, 0.13f, 6, 6},  // Wind Waker HD: thin, branching
 };
 
 // Wind Waker's bolts: a few hard, straight zigs and zags.

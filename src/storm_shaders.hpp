@@ -51,6 +51,7 @@ fn worldAt(uv: vec2f, d: f32) -> vec3f {
 
 struct Pal { dark: vec3f, light: vec3f, haze: vec3f, ground: vec3f, drop: vec3f };
 fn palette(m: i32) -> Pal {
+    if (m == 6) { return Pal(vec3f(0.23, 0.31, 0.40), vec3f(0.42, 0.52, 0.62), vec3f(0.45, 0.56, 0.65), vec3f(0.62, 0.74, 0.86), vec3f(0.70, 0.80, 0.90)); }
     if (m == 1) { return Pal(vec3f(0.07, 0.13, 0.20), vec3f(0.17, 0.29, 0.38), vec3f(0.10, 0.27, 0.34), vec3f(0.48, 0.70, 0.86), vec3f(0.62, 0.84, 0.92)); }
     if (m == 2) { return Pal(vec3f(0.17, 0.20, 0.19), vec3f(0.42, 0.47, 0.43), vec3f(0.32, 0.39, 0.35), vec3f(0.70, 0.78, 0.70), vec3f(0.80, 0.86, 0.86)); }
     if (m == 3) { return Pal(vec3f(0.34, 0.43, 0.46), vec3f(0.47, 0.62, 0.62), vec3f(0.40, 0.53, 0.55), vec3f(0.80, 0.92, 0.92), vec3f(0.78, 0.90, 0.90)); }
@@ -117,6 +118,10 @@ fn clouds(d: vec3f, m: i32, pal: Pal) -> vec4f {
         body = smoothstep(cover + 0.08, cover + 0.095, n);
         scud = smoothstep(cover + 0.19, cover + 0.205, n2) * u.cloud;
         shade = smoothstep(0.50, 0.54, shade);
+    } else if (m == 6) {   // Wind Waker HD: smooth, low-contrast slate overcast
+        body = smoothstep(cover - 0.10, cover + 0.45, n);
+        scud *= 0.35;
+        shade = mix(0.35, 0.70, shade);
     } else if (m == 3) {   // brushed washes
         shade = floor(shade * 3.0 + noise(uv * 18.0) * 0.7) / 3.0;
     }
@@ -148,6 +153,7 @@ fn rainAt(dir: vec3f, limit: f32, m: i32) -> f32 {
     if (m == 2) { spacing = 30.0; period = 230.0; len = 0.20; speed = 2300.0; width = 0.60; fill = 0.55; lean = 0.20; gain = 0.75; }
     if (m == 3) { spacing = 46.0; period = 300.0; len = 0.20; speed = 1300.0; width = 0.7; fill = 0.30; lean = 0.08; gain = 0.16; }
     if (m == 4) { spacing = 40.0; period = 340.0; len = 0.50; speed = 2100.0; width = 0.75; fill = 0.55; lean = 0.30; gain = 0.55; }
+    if (m == 6) { spacing = 55.0; period = 420.0; len = 0.22; speed = 2100.0; width = 0.6; fill = 0.40; lean = 0.22; gain = 0.35; }
     if (m == 5) { spacing = 30.0; period = 300.0; len = 0.45; speed = 2000.0; width = 0.70; fill = 0.65; lean = 0.12; gain = 0.60; }
     let flatLen = length(dir.xz);
     if (flatLen < 0.20) { return 0.0; }

@@ -22,6 +22,8 @@ struct StormState {
     stormgeo::Rng rng{0x7a3c91u};
     stormgeo::Gust gusts[10];
     stormgeo::Bolt bolt;
+    stormgeo::Bolt extra[3];  // Wind Waker HD: more strikes along the horizon
+    float nextExtra = 1;
     std::chrono::steady_clock::time_point last{};
 } storm;
 
@@ -84,6 +86,7 @@ void onRainStage(ModContext*, const GfxStageContext*, void*) {
         return;
     }
     const bool wet = storm.cloud > 0.01f;
+    const bool hd = windHd(look);
     const bool gusty = look == 1 && (skyOn(look) || wet);
     if (!wet && !gusty) return;
     const CameraInfo& cam = stormCam;  // valid whenever depth is
@@ -139,7 +142,24 @@ void onRainStage(ModContext*, const GfxStageContext*, void*) {
             storm.thunderNear = far < 6000.f;
             storm.thunderPos.set(b.bottom.x, b.bottom.y, b.bottom.z);
         }
-        storm.bolt.draw(view, eye, int(look), verts);
+        storm.bolt.draw(view, eye, hd ? 6 : int(look), verts);
+    }
+    if (hd && storm.thunder > 0.6f) {
+        storm.nextExtra -= dt;
+        for (stormgeo::Bolt& b : storm.extra) {
+            b.age += dt;
+            if (storm.nextExtra <= 0.f && b.age >= stormgeo::Bolt::kLife) {
+                storm.nextExtra = storm.rng.range(0.15f, 1.4f);
+                const float yaw = std::atan2(forward.z, forward.x) + storm.rng.range(-1.1f, 1.1f);
+                const float far = storm.rng.range(9000.f, 16000.f);
+                b.bottom = {eye.x + std::cos(yaw) * far, ground - 300.f, eye.z + std::sin(yaw) * far};
+                b.top = {b.bottom.x + storm.rng.range(-1200.f, 1200.f), ground + storm.rng.range(5000.f, 7000.f),
+                    b.bottom.z + storm.rng.range(-1200.f, 1200.f)};
+                b.seed = storm.rng.s | 1u;
+                b.age = 0.f;
+            }
+            b.draw(view, eye, 6, verts);
+        }
     }
 
     // The game's own thunder sounds, so they follow its sound volume.
@@ -160,13 +180,13 @@ void onRainStage(ModContext*, const GfxStageContext*, void*) {
     u.eye[0] = eye.x; u.eye[1] = eye.y; u.eye[2] = eye.z;
     u.wind[0] = wind.x; u.wind[2] = wind.z;
     u.strike[0] = storm.bolt.bottom.x; u.strike[1] = storm.bolt.bottom.y; u.strike[2] = storm.bolt.bottom.z;
-    u.mode = float(look);
+    u.mode = hd ? 6.f : float(look);
     u.cloud = storm.cloud;
     u.rain = storm.rain;
     u.time = storm.time;
     u.flash = storm.thunder > 0.6f && look != 3 ? storm.bolt.brightness() * 0.55f : 0.f;
     u.pixel = 2.f * std::tan(cam.fovy * 0.0087266463f) / 1080.f;
-    const float a = (g_env_light.daytime - 90.f) * 0.0174532925f;
+    const float a = (modHour() - 90.f) * 0.0174532925f;
     u.day = std::clamp((std::sin(a) + 0.15f) / 0.40f, 0.f, 1.f);
     const float low = std::clamp((std::fabs(std::sin(a)) - 0.05f) / 0.40f, 0.f, 1.f);
     u.pad = look == 3 ? 0.f : 1.f - low * low * (3.f - 2.f * low);  // 1 around sunrise and sunset
