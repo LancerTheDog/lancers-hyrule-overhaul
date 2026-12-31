@@ -62,6 +62,8 @@ ConfigVarHandle vAuto, vAutoShade;  // automatic sun position, automatic shading
 ConfigVarHandle vSkyMatch;          // skies follow the game's own sky colors
 ConfigVarHandle vThemed;            // game themed mod menu
 ConfigVarHandle vWindHd;            // Wind Waker HD experience
+ConfigVarHandle vMirror;            // reflect the sky and scenery below the horizon
+ConfigVarHandle vCitySea;           // Wind Waker style sea under City in the Sky
 ConfigVarHandle vSky[5];       // automatic sky and clouds, one switch per look
 GfxDrawTypeHandle skyType = 0;
 GfxStageHookHandle skyHook = 0;
@@ -449,12 +451,59 @@ fn fbm(p: vec2f) -> f32 {
     return v;
 }
 
+// Cartoon sea drawn from scratch: rounded blue cells, a pale foam net and drifting darker ripples.
+fn seaPoint(c: vec2f) -> vec2f {
+    return vec2f(hash(c), hash(c + vec2f(37.2, 11.9))) * 0.8 + 0.1;
+}
+fn seaFoam(p: vec2f) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    var first = 8.0;
+    var total = 0.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let g = vec2f(f32(x), f32(y));
+            let dist = length(g + seaPoint(i + g) - f);
+            first = min(first, dist);
+            total += exp(-16.0 * dist);
+        }
+    }
+    // Smooth distance to the neighbouring cells, which rounds the cells' corners.
+    return -log(max(total * exp(16.0 * first) - 1.0, 0.0001)) / 16.0;
+}
+fn toonSea(d: vec3f, t: f32) -> vec3f {
+    var p = d.xz / max(-d.y, 0.03) * vec2f(2.1, 2.6) + vec2f(t * 0.10, t * 0.045);
+    p += 0.45 * vec2f(noise(p * 0.9 + t * 0.12), noise(p * 0.9 - t * 0.10 + 7.0));
+    let edge = seaFoam(p);
+    let near = smoothstep(0.02, 0.22, -d.y);     // fine detail fades toward the horizon
+    let soft = 0.02 + 0.10 * (1.0 - near);
+    let foam = 1.0 - smoothstep(0.10 - soft, 0.10 + soft, edge);
+    let ripple = smoothstep(0.53, 0.56, noise(p * vec2f(1.3, 2.4) + vec2f(-t * 0.16, t * 0.07)));
+    var water = mix(vec3f(0.14, 0.62, 0.85), vec3f(0.04, 0.50, 0.77), ripple * near);
+    water = mix(water, vec3f(0.87, 0.98, 1.00), foam * (0.3 + 0.7 * near));
+    return water;
+}
+
 @fragment fn fs(in: V) -> @location(0) vec4f {
     let h4 = u.viewFromProj * vec4f(in.ndc, 0.5, 1.0);
     let v = normalize(h4.xyz / h4.w);
-    let d = normalize(vec3f(dot(u.view0.xyz, v), dot(u.view1.xyz, v), dot(u.view2.xyz, v)));
+    var d = normalize(vec3f(dot(u.view0.xyz, v), dot(u.view1.xyz, v), dot(u.view2.xyz, v)));
     let mode = i32(u.mode);
     let t = u.time;
+    // wx: x mirrors the horizon, y is City in the Sky, z is the sea under it.
+    let below = d;
+    let sea = u.wx.z > 0.5 && below.y < 0.0;
+    let mirrored = u.wx.x > 0.5 && below.y < 0.0 && !sea;
+    if (mirrored) {
+        d.y = -d.y;
+        if (u.wx.y > 0.5) {   // wavy reflection, City in the Sky only
+            let ang = atan2(d.z, d.x);
+            let ripple = sin(d.y * 140.0 - t * 2.2 + sin(ang * 9.0 + t) * 1.5);
+            let swell = sin(ang * 38.0 + d.y * 45.0 + t * 1.3);
+            let amp = 0.028 * smoothstep(0.0, 0.08, d.y);
+            d = normalize(vec3f(d.x - d.z * swell * amp, abs(d.y + ripple * amp), d.z + d.x * swell * amp));
+        }
+    }
     let a = radians(u.hour - 90.0);          // game clock: 90 is 6 am, 180 is noon
     let day = smoothstep(-0.15, 0.25, sin(a));
     let dusk = 1.0 - smoothstep(0.05, 0.45, abs(sin(a)));
@@ -598,6 +647,13 @@ fn fbm(p: vec2f) -> f32 {
         let puff = (fbm(vec2f(az.x + az.y, d.y * 2.0) * 11.0) - 0.5) * 0.09;
         let bank = smoothstep(tall + 0.006, tall - 0.006, d.y + puff) * step(0.0, d.y);
         c = mix(c, lit * mix(vec3f(0.70, 0.84, 0.98), vec3f(1.0), smoothstep(0.0, tall, d.y)), bank * 0.92 * (1.0 - max(dusk, 1.0 - day)));
+    }
+    if (mirrored) { c *= vec3f(0.84, 0.90, 0.96); }   // reflection is a little dimmer
+    if (sea) {
+        let lit = mix(vec3f(0.16, 0.22, 0.42), vec3f(1.0), day);
+        var water = toonSea(below, t) * mix(lit, evening * 1.15, dusk * 0.45);
+        water = mix(low, water, smoothstep(0.0, 0.07, -below.y));
+        c = water;
     }
     return vec4f(clamp(c, vec3f(0.0), vec3f(1.0)), 1.0);
 }
@@ -805,6 +861,10 @@ void onSkyStage(ModContext*, const GfxStageContext* stage, void*) {
         take(u.gameLow, g_env_light.vrbox_kasumi_outer_col, 0.65f);
         take(u.gameCloud, g_env_light.vrbox_kumo_top_col, 0.55f);
     }
+    const bool city = stageStarts("D_MN07");  // City in the Sky, with its boss rooms
+    u.wx[0] = flag(vMirror) ? 1.f : 0.f;
+    u.wx[1] = city ? 1.f : 0.f;
+    u.wx[2] = city && look == 1 && flag(vCitySea) ? 1.f : 0.f;
     u.time = std::fmod(std::chrono::duration<float>(std::chrono::steady_clock::now() - start).count(), 3600.f);
     u.hour = g_env_light.daytime;
 
@@ -1713,6 +1773,7 @@ ModResult groupShading(ModContext*, UiElementHandle pane, void*, ModError*) {
 ModResult groupSky(ModContext*, UiElementHandle pane, void*, ModError*) {
     section(pane, "Sky and filters");
     addToggle(pane, "Automatic skybox color change", vSkyMatch);
+    addToggle(pane, "Mirrored horizon", vMirror);
     UiControlDesc c = UI_CONTROL_DESC_INIT;
     c.kind = UI_CONTROL_TOGGLE;
     c.label = "Filters (current look)";
@@ -1721,7 +1782,8 @@ ModResult groupSky(ModContext*, UiElementHandle pane, void*, ModError*) {
     c.is_disabled = noLook;
     svc_ui->pane_add_control(mod_ctx, pane, &c, nullptr);
     note(pane, "Skybox color change follows the game's sky colors and keeps Hyrule Castle's own "
-        "skies. Each look's own tab has its animated sky, vibrance and filter sliders.");
+        "skies. Each look's own tab has its animated sky, vibrance and filter sliders. Mirrored "
+        "horizon reflects the sky and distant land below the horizon, with waves in City in the Sky.");
     return MOD_OK;
 }
 
@@ -1755,10 +1817,14 @@ ModResult buildWind(ModContext*, UiWindowHandle, UiElementHandle left, UiElement
     svc_ui->pane_add_text(mod_ctx, right,
         "Wind Waker HD experience adds soft gradient shading, bloom, a warm grade and the HD-style "
         "sky. While on, it is used instead of this tab's filters.", nullptr);
+    svc_ui->pane_add_text(mod_ctx, right,
+        "Sea below City in the Sky needs Wind Waker's sky or Wind Waker HD. It replaces the "
+        "mirrored horizon there.", nullptr);
     addButton(left, "Apply Wind Waker look", useWind);
     addToggle(left, "Wind Waker HD experience", vWindHd);
     addSliders(left);
     addToggle(left, "Automatic sky and clouds (Wind Waker)", vSky[0]);
+    addToggle(left, "Sea below City in the Sky", vCitySea);
     addToggle(left, "Automatic vibrance (Wind Waker)", vVibrance[0]);
     addFilters(left, 0, "Wind Waker filters");
     return MOD_OK;
@@ -1884,7 +1950,9 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
         addSwitch("autoShading", false, &vAutoShade) != MOD_OK ||
         addSwitch("skyColorMatch", true, &vSkyMatch) != MOD_OK ||
         addSwitch("themedMenu", false, &vThemed) != MOD_OK ||
-        addSwitch("windWakerHd", false, &vWindHd) != MOD_OK)
+        addSwitch("windWakerHd", false, &vWindHd) != MOD_OK ||
+        addSwitch("mirrorHorizon", false, &vMirror) != MOD_OK ||
+        addSwitch("citySea", false, &vCitySea) != MOD_OK)
         return mods::set_error(error, MOD_ERROR, "could not register settings");
 
     GfxDrawTypeDesc fd = GFX_DRAW_TYPE_DESC_INIT;
