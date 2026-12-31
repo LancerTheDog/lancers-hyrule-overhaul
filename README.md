@@ -1,23 +1,21 @@
-# Lancer's Hyrule Overhaul 3.2.1
+# Lancer's Hyrule Overhaul 3.2.2
 
-Cel shading from the surface normals, plus changes to the game's own lights and haze.
+Cel shading from the surface normals, plus skies, filters, weather and fog. The game's own lights
+and haze are not changed.
 Press Select, open Hyrule Overhaul, pick a tab and press Apply. Tabs: General, Wind Waker, Breath
 of the Wild, Skyward Sword, Ocarina of Time 3D, Majora's Mask 3D. Textures and models are unchanged.
 
-General tab (pick the look, then a category: Weather, Volumetric fog, Lighting, Cel shading, Sky and
+General tab (pick the look, then a category: Weather, Volumetric fog, Cel shading, Sky and
 filters, Menu):
 - Game themed mod menu (off by default): pause screen styles on each game's tab. Switch
   tabs to see the change.
-- Automatic lighting (off): sunlight, shadow color, haze and sun position follow the scene.
+- Automatic sun position (off): the shading's sun follows the time of day.
 - Automatic shading (off): cel shading follows the look and the scene.
-- Automatic lighting adjustment (on): the look relights the game. Off keeps the original lighting.
 - Automatic skybox color change (on): the mod's skies follow the game's sky colors, and Hyrule
   Castle keeps its own skies.
 
 Glare is held back in Hyrule Castle, boss rooms and interiors. Blob shadows of objects hidden behind
-walls are not drawn. The looks brighten only dim colors, never the terrain, and Faron Woods is held back further, so
-bright areas do not wash out.
-Relighting strength (General > Lighting) turns the look's relighting down anywhere. Each sky tints the level a little, more in the City in the Sky.
+walls are not drawn.
 
 Wind Waker HD experience (Wind Waker tab, off): soft gradient shading, bloom, warm grade and an
 HD-style sky. An approximation; no Wii U art is used.
@@ -35,7 +33,7 @@ Areas without a sky and the Twilight Realm are left alone. It does not react to 
 
 While the mod's sky is showing, the game's own sun, night moon and lens flare are hidden.
 
-Indoors (dungeons, caves, houses) the game's own lights and haze are kept and cel shading is faint.
+Indoors (dungeons, caves, houses) cel shading is faint.
 
 Weather (General tab, off): 3D storms in the current look's style: layered moving storm clouds, rain
 with depth that leans with the wind and hides behind scenery, splashes, mist, and lightning strikes

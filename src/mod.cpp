@@ -56,11 +56,9 @@ DEFINE_HOOK(&dDlst_shadowControl_c::setSimple, SimpleShadow);
 
 namespace {
 
-ConfigVarHandle vLook, vSun, vShadow, vAir;
+ConfigVarHandle vLook;
 ConfigVarHandle vCel, vSunAngle, vSunHeight;
-ConfigVarHandle vAuto, vAutoShade;  // automatic lighting, automatic shading
-ConfigVarHandle vAdjust;            // off = the game's own lights and haze
-ConfigVarHandle vRelight;           // how strongly the look relights, percent
+ConfigVarHandle vAuto, vAutoShade;  // automatic sun position, automatic shading
 ConfigVarHandle vSkyMatch;          // skies follow the game's own sky colors
 ConfigVarHandle vThemed;            // game themed mod menu
 ConfigVarHandle vWindHd;            // Wind Waker HD experience
@@ -114,29 +112,6 @@ int64_t getInt(ConfigVarHandle var) {
     svc_config->get_int(mod_ctx, var, &value);
     return value;
 }
-
-struct Rgb { float r, g, b; };
-struct Look {
-    Rgb shade;      // ambient light: the color of the unlit side of characters and objects
-    Rgb sun;        // the lights that hit them
-    Rgb ground;     // terrain color registers
-    Rgb air;        // haze color in daylight
-    float airMix;   // how far the game's fog color moves toward it
-    float near, far;  // fog distance multipliers
-};
-// Matched by eye to reference screenshots. There is no Breath of the Wild reference yet.
-const Look kLooks[5] = {
-    // Wind Waker: cool deep shade against bright warm sun, clear air.
-    {{0.72f, 0.80f, 1.05f}, {1.35f, 1.28f, 1.12f}, {1.08f, 1.10f, 1.08f}, {150, 205, 255}, 0.35f, 1.20f, 1.25f},
-    // Breath of the Wild: sky-blue shade, warm sun, deep blue distance.
-    {{1.12f, 1.18f, 1.32f}, {1.24f, 1.16f, 0.98f}, {1.14f, 1.12f, 1.05f}, {160, 196, 228}, 0.35f, 0.90f, 1.05f},
-    // Skyward Sword: lifted violet shade, soft light, pale mint haze close in.
-    {{1.35f, 1.25f, 1.45f}, {1.10f, 1.08f, 0.96f}, {1.12f, 1.14f, 1.10f}, {180, 220, 215}, 0.60f, 0.40f, 0.85f},
-    // Ocarina of Time 3D: bright, clean and sunny.
-    {{1.04f, 0.98f, 1.10f}, {1.36f, 1.22f, 0.96f}, {1.14f, 1.09f, 0.92f}, {140, 215, 250}, 0.40f, 0.90f, 1.05f},
-    // Majora's Mask 3D: dim blue shade and blue mist.
-    {{0.62f, 0.70f, 1.10f}, {1.05f, 0.95f, 0.95f}, {0.82f, 0.88f, 1.05f}, {80, 140, 200}, 0.60f, 0.45f, 0.80f},
-};
 
 // Cel shading: lights the opaque scene from its real surface normals.
 const char* kCelShader = R"(
@@ -657,7 +632,6 @@ bool indoors() { return stageStarts("D_") || stageStarts("R_"); }
 // other dungeons and interiors some, open areas a little.
 float glareLevel() {
     if (stageStarts("D_MN09")) return 1.f;
-    if (stageStarts("F_SP108")) return 0.8f;  // Faron Woods: its pale, sunlit ground blows out
     const char* stage = dComIfGp_getStartStageName();
     if (stage && stageStarts("D_MN") && std::strlen(stage) == 7) return 0.8f;  // boss arenas
     if (stageStarts("D_") || stageStarts("R_")) return 0.45f;
@@ -669,19 +643,15 @@ bool skyOn(int64_t look) {
     return look >= 1 && look <= kLookCount && (flag(vSky[look - 1]) || windHd(look));
 }
 
-// Lighting and shading values in use: the sliders, or in Automatic mode values that follow the
-// look, the scene's brightness and the time of day. Automatic never overwrites the sliders.
-struct Lighting { float sun, shade, air, cel, azimuth, height; };
+// Shading values in use: the sliders, or in Automatic mode values that follow the look, the
+// scene's brightness and the time of day. Automatic never overwrites the sliders.
+struct Lighting { float cel, azimuth, height; };
 Lighting lighting(int64_t look) {
-    Lighting out{getInt(vSun) / 100.f, getInt(vShadow) / 100.f, getInt(vAir) / 100.f,
-        getInt(vCel) / 100.f, float(getInt(vSunAngle)), float(getInt(vSunHeight))};
+    Lighting out{getInt(vCel) / 100.f, float(getInt(vSunAngle)), float(getInt(vSunHeight))};
     const float b = sceneBright;
     if (flag(vAuto)) {
         const float time = g_env_light.daytime;  // 0..360, 15 per hour
         const float arc = std::fabs(std::sin((time - 90.f) * 0.0174532925f));
-        out.sun = 0.6f + 0.4f * b;
-        out.shade = 0.7f + 0.3f * b;
-        out.air = 0.35f + 0.65f * b;
         out.azimuth = time;
         out.height = 15.f + 55.f * arc;
     }
@@ -692,136 +662,14 @@ Lighting lighting(int64_t look) {
     return out;
 }
 
-// The light each sky throws on the level, as a tint that keeps the overall brightness.
-Rgb skyTint(int64_t look) {
-    static const Rgb day[kLookCount] = {{0.45f, 0.72f, 0.95f}, {0.48f, 0.66f, 0.86f},
-        {0.66f, 0.76f, 0.88f}, {0.40f, 0.70f, 0.96f}, {0.42f, 0.34f, 0.64f}};
-    static const Rgb evening[kLookCount] = {{0.95f, 0.60f, 0.42f}, {0.95f, 0.65f, 0.46f},
-        {0.90f, 0.66f, 0.64f}, {0.95f, 0.40f, 0.36f}, {0.78f, 0.38f, 0.44f}};
-    const float a = (g_env_light.daytime - 90.f) * 0.0174532925f;
-    const float light = std::clamp((std::sin(a) + 0.15f) / 0.40f, 0.f, 1.f);
-    const float dusk = 1.f - std::clamp((std::fabs(std::sin(a)) - 0.05f) / 0.40f, 0.f, 1.f);
-    const auto mixed = [&](float d, float e, float night) {
-        const float c = night + (d - night) * light;
-        return c + (e - c) * dusk * 0.8f;
-    };
-    Rgb c{mixed(day[look - 1].r, evening[look - 1].r, 0.24f),
-        mixed(day[look - 1].g, evening[look - 1].g, 0.30f),
-        mixed(day[look - 1].b, evening[look - 1].b, 0.55f)};
-    const auto& game = g_env_light.vrbox_sky_col;
-    if (flag(vSkyMatch) && game.r + game.g + game.b > 30) {
-        c.r += (std::clamp(game.r / 255.f, 0.f, 1.f) - c.r) * 0.6f;
-        c.g += (std::clamp(game.g / 255.f, 0.f, 1.f) - c.g) * 0.6f;
-        c.b += (std::clamp(game.b / 255.f, 0.f, 1.f) - c.b) * 0.6f;
-    }
-    const float l = std::max(0.15f, 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b);
-    const auto limit = [l](float v) { return std::clamp(v / l, 0.6f, 1.5f); };
-    return {limit(c.r), limit(c.g), limit(c.b)};
-}
-
-// Pulls a light multiplier back where glare is a problem.
-Rgb calm(const Rgb& m, float glare) {
-    const auto one = [glare](float k) {
-        if (k > 1.f) k = 1.f + (k - 1.f) * (1.f - 0.8f * glare);
-        return k * (1.f - 0.10f * glare);
-    };
-    return {one(m.r), one(m.g), one(m.b)};
-}
-
-// The game's own values, put back after the model has taken the changed ones.
-struct Saved {
-    dKy_tevstr_c* tev = nullptr;
-    GXColorS10 amb, fog, c0;
-    GXColor k0, key, lights[6];
-    f32 fogStart, fogEnd;
-} saved;
-
-template <class C>
-void scale(C& c, const Rgb& m, float amount) {
-    const auto one = [amount](int v, float k) {
-        // Brightening is halved, and fades out as the game's own color nears full, so scenes that
-        // are already bright don't wash out. Darkening and tints below 1 are unchanged.
-        if (k > 1.f) k = 1.f + (k - 1.f) * 0.5f * std::clamp(1.f - v / 255.f, 0.f, 1.f);
-        return std::clamp(int(v * (1.f + (k - 1.f) * amount) + 0.5f), v < 0 ? v : 0, v > 255 ? v : 255);
-    };
-    c.r = one(c.r, m.r);
-    c.g = one(c.g, m.g);
-    c.b = one(c.b, m.b);
-}
-
-HookAction beforeLight(ModContext*, void* args, void*, void*) {
-    saved.tev = nullptr;
-    const int64_t look = getInt(vLook);
+// Watches the game's lighting without changing it.
+HookAction watchLight(ModContext*, void* args, void*, void*) {
     auto* t = mods::arg<dKy_tevstr_c*>(args, 2);
     if (t && (t->Type & 0x20)) {  // room terrain tells how bright the area is
         const float now = std::min(1.f, (t->FogCol.r + t->FogCol.g + t->FogCol.b) / 450.f);
         sceneBright += (now - sceneBright) * 0.02f;
     }
-    // Automatic lighting adjustment off: the game's own lights and haze are left alone.
-    // Indoors the lights and haze are never changed: relighting these rooms washes them out.
-    if (look < 1 || look > 5 || !t || !flag(vAdjust) || indoors()) return HOOK_CONTINUE;
-    const Look& l = kLooks[look - 1];
-    const float glare = glareLevel();
-
-    saved.tev = t;
-    saved.amb = t->AmbCol;
-    saved.fog = t->FogCol;
-    saved.c0 = t->TevColor;
-    saved.k0 = t->TevKColor;
-    saved.key = t->mLightObj.getLightInfo()->mColor;
-    for (int i = 0; i < 6; i++) saved.lights[i] = t->mLights[i].getLightInfo()->mColor;
-    saved.fogStart = t->mFogStartZ;
-    saved.fogEnd = t->mFogEndZ;
-
-    const Lighting lit = lighting(look);
-    const float strength = getInt(vRelight) / 100.f;
-    const float shade = lit.shade * strength;
-    const float sun = lit.sun * strength;
-    const float air = lit.air * strength;
-    const Rgb key = calm(l.sun, glare);
-    scale(t->AmbCol, calm(l.shade, glare), shade);
-    scale(t->mLightObj.getLightInfo()->mColor, key, sun);
-    for (int i = 0; i < 6; i++) scale(t->mLights[i].getLightInfo()->mColor, key, sun);
-    if (t->Type & 0x20) {  // room terrain
-        // Terrain is never brightened: it is the first thing to blow out.
-        Rgb ground = calm(l.ground, glare);
-        ground = {std::min(1.f, ground.r), std::min(1.f, ground.g), std::min(1.f, ground.b)};
-        scale(t->TevColor, ground, sun);
-        scale(t->TevKColor, ground, sun);
-    }
-
-    // The sky's color spills onto the level, most of all in the City in the Sky.
-    const bool city = stageStarts("D_MN07");
-    if (skyOn(look) && (skyActive || city)) {
-        const Rgb tint = skyTint(look);
-        const float amount = (city ? 0.40f : 0.14f) * strength;
-        scale(t->AmbCol, tint, amount);
-        if (t->Type & 0x20) scale(t->TevKColor, tint, amount * 0.5f);
-    }
-
-    // Follow the time of day: the haze is only as bright as the game's own fog.
-    const float day = std::min(1.f, (t->FogCol.r + t->FogCol.g + t->FogCol.b) / 450.f);
-    const float mix = std::min(1.f, l.airMix * air * (1.f - 0.7f * glare));
-    t->FogCol.r = s16(t->FogCol.r + (l.air.r * day - t->FogCol.r) * mix);
-    t->FogCol.g = s16(t->FogCol.g + (l.air.g * day - t->FogCol.g) * mix);
-    t->FogCol.b = s16(t->FogCol.b + (l.air.b * day - t->FogCol.b) * mix);
-    t->mFogStartZ *= std::max(0.f, 1.f + (l.near - 1.f) * air);
-    t->mFogEndZ *= std::max(0.1f, 1.f + (l.far - 1.f) * air);
     return HOOK_CONTINUE;
-}
-
-void afterLight(ModContext*, void*, void*, void*) {
-    dKy_tevstr_c* t = saved.tev;
-    if (!t) return;
-    t->AmbCol = saved.amb;
-    t->FogCol = saved.fog;
-    t->TevColor = saved.c0;
-    t->TevKColor = saved.k0;
-    t->mLightObj.getLightInfo()->mColor = saved.key;
-    for (int i = 0; i < 6; i++) t->mLights[i].getLightInfo()->mColor = saved.lights[i];
-    t->mFogStartZ = saved.fogStart;
-    t->mFogEndZ = saved.fogEnd;
-    saved.tev = nullptr;
 }
 
 void buildPipeline(const GfxDrawContext* dc, const char* code, WGPURenderPipeline& pipeline,
@@ -1017,7 +865,7 @@ void onFilterStage(ModContext*, const GfxStageContext*, void*) {
     const bool vibrance = vibranceOn(look);
     const bool hd = windHd(look);
     const bool filter = filterOn(look) && getInt(vKnob[look - 1][0]) > 0;
-    const bool guard = filter || hd || (!indoors() && (flag(vAdjust) || lighting(look).cel > 0.f));
+    const bool guard = filter || hd || (!indoors() && lighting(look).cel > 0.f);
     if (!filter && !vibrance && !hd && !guard) return;
     const ConfigVarHandle* k = vKnob[look - 1];
 
@@ -1737,7 +1585,6 @@ void use(int64_t look) {
     static const int cel[6] = {0, 100, 85, 80, 60, 70};
     svc_config->set_int(mod_ctx, vLook, look);
     svc_config->set_int(mod_ctx, vCel, cel[look]);
-    for (auto v : {vSun, vShadow, vAir}) svc_config->set_int(mod_ctx, v, 100);
 }
 void useWind(ModContext*, void*) { use(1); }
 void useBreath(ModContext*, void*) { use(2); }
@@ -1792,9 +1639,6 @@ void addSliders(UiElementHandle pane) {
     addNumber(pane, "Cel shading", vCel, 0, 100, 5, "%");
     addNumber(pane, "Sun direction", vSunAngle, 0, 345, 15, " deg");
     addNumber(pane, "Sun height", vSunHeight, 10, 80, 5, " deg");
-    addNumber(pane, "Sunlight", vSun, 0, 200, 10, "%");
-    addNumber(pane, "Shadow color", vShadow, 0, 200, 10, "%");
-    addNumber(pane, "Haze", vAir, 0, 200, 10, "%");
 }
 ModResult buildPanel(ModContext*, UiElementHandle panel, void*, ModError*) {
     addDropdown(panel, "Look", vLook, kNames, 6);
@@ -1852,27 +1696,17 @@ ModResult groupFog(ModContext*, UiElementHandle pane, void*, ModError*) {
     return MOD_OK;
 }
 
-ModResult groupLighting(ModContext*, UiElementHandle pane, void*, ModError*) {
-    section(pane, "Lighting");
-    addToggle(pane, "Automatic lighting adjustment", vAdjust);
-    addNumber(pane, "Relighting strength", vRelight, 0, 100, 5, "%");
-    addToggle(pane, "Automatic lighting", vAuto);
-    addNumber(pane, "Sunlight", vSun, 0, 200, 10, "%");
-    addNumber(pane, "Shadow color", vShadow, 0, 200, 10, "%");
-    addNumber(pane, "Haze", vAir, 0, 200, 10, "%");
-    addNumber(pane, "Sun direction", vSunAngle, 0, 345, 15, " deg");
-    addNumber(pane, "Sun height", vSunHeight, 10, 80, 5, " deg");
-    note(pane, "Automatic lighting adjustment lets the look relight the game. Turn it off to keep "
-        "the original lighting. Automatic lighting replaces the sliders while on.");
-    return MOD_OK;
-}
-
 ModResult groupShading(ModContext*, UiElementHandle pane, void*, ModError*) {
     section(pane, "Cel shading");
     addNumber(pane, "Cel shading", vCel, 0, 100, 5, "%");
     addToggle(pane, "Automatic shading", vAutoShade);
     addToggle(pane, "Character and room shading", vChars);
-    note(pane, "Automatic shading replaces the slider while on.");
+    section(pane, "Sun position");
+    addToggle(pane, "Automatic sun position", vAuto);
+    addNumber(pane, "Sun direction", vSunAngle, 0, 345, 15, " deg");
+    addNumber(pane, "Sun height", vSunHeight, 10, 80, 5, " deg");
+    note(pane, "Automatic shading replaces the cel shading slider while on. The sun position sets "
+        "which side of things is shaded, and Automatic moves it with the time of day.");
     return MOD_OK;
 }
 
@@ -1905,7 +1739,7 @@ ModResult buildGeneral(ModContext*, UiWindowHandle, UiElementHandle left, UiElem
     addButton(left, "Turn off", useOff);
     section(left, "Settings");
     const std::pair<const char*, UiGroupBuildFn> groups[] = {
-        {"Weather", groupWeather}, {"Volumetric fog", groupFog}, {"Lighting", groupLighting},
+        {"Weather", groupWeather}, {"Volumetric fog", groupFog}, 
         {"Cel shading", groupShading}, {"Sky and filters", groupSky}, {"Menu", groupMenu}};
     for (const auto& [label, build] : groups) {
         UiGroupDesc group = UI_GROUP_DESC_INIT;
@@ -1917,7 +1751,7 @@ ModResult buildGeneral(ModContext*, UiWindowHandle, UiElementHandle left, UiElem
 }
 ModResult buildWind(ModContext*, UiWindowHandle, UiElementHandle left, UiElementHandle right,
     void*, ModError*) {
-    theme(left, right, "ww", "Cool deep shadows, bright warm sun and clear air. Sky, filters and vibrance show while this look is applied.");
+    theme(left, right, "ww", "Crisp cel shading and clear air. Sky, filters and vibrance show while this look is applied.");
     svc_ui->pane_add_text(mod_ctx, right,
         "Wind Waker HD experience adds soft gradient shading, bloom, a warm grade and the HD-style "
         "sky. While on, it is used instead of this tab's filters.", nullptr);
@@ -1931,7 +1765,7 @@ ModResult buildWind(ModContext*, UiWindowHandle, UiElementHandle left, UiElement
 }
 ModResult buildBreath(ModContext*, UiWindowHandle, UiElementHandle left, UiElementHandle right,
     void*, ModError*) {
-    theme(left, right, "botw", "Sky-blue shadows, warm sun and a deep blue distance. Sky, filters and vibrance show while this look is applied.");
+    theme(left, right, "botw", "Softer cel shading under a bright blue sky. Sky, filters and vibrance show while this look is applied.");
     addButton(left, "Apply Breath of the Wild look", useBreath);
     addSliders(left);
     addToggle(left, "Automatic sky and clouds (Breath of the Wild)", vSky[1]);
@@ -1941,7 +1775,7 @@ ModResult buildBreath(ModContext*, UiWindowHandle, UiElementHandle left, UiEleme
 }
 ModResult buildSkyward(ModContext*, UiWindowHandle, UiElementHandle left, UiElementHandle right,
     void*, ModError*) {
-    theme(left, right, "ss", "Soft violet shadows, gentle light and pale mint haze. Sky, filters and vibrance show while this look is applied.");
+    theme(left, right, "ss", "Gentle cel shading and a painted sky. Sky, filters and vibrance show while this look is applied.");
     addButton(left, "Apply Skyward Sword look", useSkyward);
     addSliders(left);
     addToggle(left, "Automatic sky and clouds (Skyward Sword)", vSky[2]);
@@ -1951,7 +1785,7 @@ ModResult buildSkyward(ModContext*, UiWindowHandle, UiElementHandle left, UiElem
 }
 ModResult buildOcarina(ModContext*, UiWindowHandle, UiElementHandle left, UiElementHandle right,
     void*, ModError*) {
-    theme(left, right, "oot", "Golden sunlight, rich color, deep blue skies and crimson evenings. Apply also turns on this look's sky, vibrance and filters.");
+    theme(left, right, "oot", "Rich color, deep blue skies and crimson evenings. Apply also turns on this look's sky, vibrance and filters.");
     addButton(left, "Apply Ocarina of Time 3D look", useOcarina);
     addSliders(left);
     addToggle(left, "Automatic sky and clouds (Ocarina of Time 3D)", vSky[3]);
@@ -1961,7 +1795,7 @@ ModResult buildOcarina(ModContext*, UiWindowHandle, UiElementHandle left, UiElem
 }
 ModResult buildMajora(ModContext*, UiWindowHandle, UiElementHandle left, UiElementHandle right,
     void*, ModError*) {
-    theme(left, right, "mm", "Dim blue shade, blue mist and a wheeling twilight sky. Sky, filters and vibrance show while this look is applied.");
+    theme(left, right, "mm", "Moody shading and a wheeling twilight sky. Sky, filters and vibrance show while this look is applied.");
     addButton(left, "Apply Majora's Mask 3D look", useMajora);
     addSliders(left);
     addToggle(left, "Automatic sky and clouds (Majora's Mask 3D)", vSky[4]);
@@ -1995,8 +1829,7 @@ void openWindow(ModContext*, void*) {
 extern "C" {
 
 MOD_EXPORT ModResult mod_initialize(ModError* error) {
-    if (addVar("look", 0, &vLook) != MOD_OK || addVar("sunlight", 100, &vSun) != MOD_OK ||
-        addVar("shadowColor", 100, &vShadow) != MOD_OK || addVar("haze", 100, &vAir) != MOD_OK)
+    if (addVar("look", 0, &vLook) != MOD_OK)
         return mods::set_error(error, MOD_ERROR, "could not register settings");
     if (addVar("celShading", 85, &vCel) != MOD_OK || addVar("sunAngle", 45, &vSunAngle) != MOD_OK ||
         addVar("sunHeight", 45, &vSunHeight) != MOD_OK)
@@ -2049,8 +1882,6 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
 
     if (addSwitch("autoLighting", false, &vAuto) != MOD_OK ||
         addSwitch("autoShading", false, &vAutoShade) != MOD_OK ||
-        addSwitch("lightingAdjust", true, &vAdjust) != MOD_OK ||
-        addVar("relightStrength", 100, &vRelight) != MOD_OK ||
         addSwitch("skyColorMatch", true, &vSkyMatch) != MOD_OK ||
         addSwitch("themedMenu", false, &vThemed) != MOD_OK ||
         addSwitch("windWakerHd", false, &vWindHd) != MOD_OK)
@@ -2075,8 +1906,7 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
         svc_gfx->register_stage_hook(
             mod_ctx, GFX_STAGE_SCENE_AFTER_OPAQUE, &cs, &celHook) != MOD_OK)
         return mods::set_error(error, MOD_ERROR, "could not hook cel shading");
-    if (mods::hook::add_pre<ApplyLight>(beforeLight) != MOD_OK ||
-        mods::hook::add_post<ApplyLight>(afterLight) != MOD_OK)
+    if (mods::hook::add_pre<ApplyLight>(watchLight) != MOD_OK)
         return mods::set_error(error, MOD_ERROR, "could not hook the game's lighting");
 
     if (mods::hook::add_pre<SimpleShadow>(beforeSimpleShadow) != MOD_OK)
